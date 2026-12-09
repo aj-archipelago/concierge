@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import AssistantTaskConnections from "./AssistantTaskConnections";
 import UserPicker from "@/components/share/UserPicker";
 
 const selectClass =
@@ -12,35 +13,37 @@ const selectClass =
 export default function AssistantResources({ assistant }) {
     const { t } = useTranslation();
     const client = useQueryClient();
-    const [files, setFiles] = useState([]);
+    const [connectionsOpen, setConnectionsOpen] = useState(false);
+    const [files, setFiles] = useState(null);
     const [sharing, setSharing] = useState(null);
     const [folder, setFolder] = useState("");
     const [busy, setBusy] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [materialsError, setMaterialsError] = useState(false);
+    const [sharingError, setSharingError] = useState(false);
+    const [materialsRetry, setMaterialsRetry] = useState(0);
+    const [sharingRetry, setSharingRetry] = useState(0);
     const [notice, setNotice] = useState("");
+    const [editor, setEditor] = useState(null);
+    const [versions, setVersions] = useState(null);
     const base = `/api/colleagues/${assistant.id}`;
     useEffect(() => {
         let active = true;
         setLoading(true);
         setError("");
-        setFiles([]);
-        setSharing(null);
-        Promise.all([
-            axios.get(`${base}/materials`),
-            assistant.isOwner
-                ? axios.get(`${base}/sharing`)
-                : Promise.resolve(null),
-        ])
-            .then(([materials, share]) => {
-                if (active) {
-                    setFiles(materials.data.files);
-                    setSharing(share?.data || null);
-                }
+        setNotice("");
+        setEditor(null);
+        setVersions(null);
+        setMaterialsError(false);
+        setFiles(null);
+        axios
+            .get(`${base}/materials`)
+            .then(({ data }) => {
+                if (active) setFiles(data.files);
             })
-            .catch((e) => {
-                if (active)
-                    setError(e.response?.data?.error || t("colleagues.error"));
+            .catch(() => {
+                if (active) setMaterialsError(true);
             })
             .finally(() => {
                 if (active) setLoading(false);
@@ -48,7 +51,25 @@ export default function AssistantResources({ assistant }) {
         return () => {
             active = false;
         };
-    }, [base, assistant.isOwner, t]);
+    }, [base, materialsRetry]);
+    useEffect(() => {
+        let active = true;
+        setSharing(null);
+        setSharingError(false);
+        if (assistant.isOwner) {
+            axios
+                .get(`${base}/sharing`)
+                .then(({ data }) => {
+                    if (active) setSharing(data);
+                })
+                .catch(() => {
+                    if (active) setSharingError(true);
+                });
+        }
+        return () => {
+            active = false;
+        };
+    }, [base, assistant.isOwner, sharingRetry]);
     async function perform(operation) {
         setBusy(true);
         setError("");
@@ -86,19 +107,73 @@ export default function AssistantResources({ assistant }) {
                         path = `skills/${relative}`;
                     const body = new FormData();
                     body.append("file", file);
+                    const current = (
+                        await axios.get(
+                            `${base}/materials?path=${encodeURIComponent(path)}`,
+                        )
+                    ).data;
                     await axios.post(
                         `${base}/materials?path=${encodeURIComponent(path)}`,
                         body,
+                        { headers: { "If-Match": current.revision } },
                     );
                 }
             } finally {
-                setFiles((await axios.get(`${base}/materials`)).data.files);
-                client.invalidateQueries({ queryKey: ["colleagues"] });
+                try {
+                    setFiles((await axios.get(`${base}/materials`)).data.files);
+                    setMaterialsError(false);
+                } catch (e) {
+                    setFiles(null);
+                    setMaterialsError(true);
+                    throw e;
+                } finally {
+                    client.invalidateQueries({ queryKey: ["colleagues"] });
+                }
             }
         });
     }
+    async function openMaterial(path) {
+        setBusy(true);
+        setError("");
+        setNotice("");
+        try {
+            const { data } = await axios.get(
+                `${base}/materials?path=${encodeURIComponent(path)}`,
+            );
+            setEditor({
+                ...data,
+                content: data.content ?? "",
+                original: data.content ?? "",
+            });
+            setVersions(null);
+        } catch (e) {
+            setError(
+                e.response?.data?.error ||
+                    t("assistantDirectory.materialsLoadError"),
+            );
+        } finally {
+            setBusy(false);
+        }
+    }
     return (
         <div className="space-y-7">
+            {assistant.isOwner && (
+                <details
+                    onToggle={(event) =>
+                        setConnectionsOpen(event.currentTarget.open)
+                    }
+                >
+                    <summary className="min-h-10 cursor-pointer">
+                        {t("Task connections")}
+                    </summary>
+                    {connectionsOpen && (
+                        <AssistantTaskConnections
+                            key={assistant.id}
+                            id={assistant.id}
+                        />
+                    )}
+                </details>
+            )}
             {error && (
                 <p
                     role="alert"
@@ -116,31 +191,51 @@ export default function AssistantResources({ assistant }) {
                 </p>
             )}
             <section className="space-y-3">
-                <h3 className="font-semibold">
-                    {t("assistantDirectory.materials")}
-                </h3>
                 <p className="text-sm text-gray-600 dark:text-gray-400">
                     {t("assistantDirectory.materialsHelp")}
                 </p>
-                {loading ? (
+                {materialsError ? (
+                    <div className="space-y-3">
+                        <p
+                            role="alert"
+                            className="text-sm text-red-700 dark:text-red-300"
+                        >
+                            {t("assistantDirectory.materialsLoadError")}
+                        </p>
+                        <Button
+                            variant="outline"
+                            className="min-h-10"
+                            onClick={() =>
+                                setMaterialsRetry((value) => value + 1)
+                            }
+                        >
+                            {t("assistantDirectory.retryMaterials")}
+                        </Button>
+                    </div>
+                ) : loading ? (
                     <p role="status">{t("Loading...")}</p>
                 ) : (
                     <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-                        {files.map((file) => (
+                        {files?.map((file) => (
                             <li
                                 key={file.path}
                                 className="flex min-w-0 items-center gap-3 py-2 text-sm"
                             >
-                                <span
-                                    className="min-w-0 flex-1 break-all"
+                                <button
+                                    type="button"
+                                    className="min-h-10 min-w-0 flex-1 break-all text-start text-sky-700 underline-offset-4 hover:underline dark:text-sky-300"
                                     dir="auto"
+                                    disabled={busy}
+                                    onClick={() => openMaterial(file.path)}
                                 >
                                     {file.path}
-                                </span>
+                                </button>
                                 {assistant.editable && (
                                     <Button
                                         variant="ghost"
-                                        disabled={busy}
+                                        disabled={
+                                            busy || loading || materialsError
+                                        }
                                         aria-label={`${t("Delete")} ${file.path}`}
                                         onClick={() => {
                                             if (
@@ -151,9 +246,25 @@ export default function AssistantResources({ assistant }) {
                                                 )
                                             )
                                                 perform(async () => {
+                                                    const current = (
+                                                        await axios.get(
+                                                            `${base}/materials?path=${encodeURIComponent(file.path)}`,
+                                                        )
+                                                    ).data;
                                                     await axios.delete(
                                                         `${base}/materials?path=${encodeURIComponent(file.path)}`,
+                                                        {
+                                                            headers: {
+                                                                "If-Match":
+                                                                    current.revision,
+                                                            },
+                                                        },
                                                     );
+                                                    if (
+                                                        editor?.path ===
+                                                        file.path
+                                                    )
+                                                        setEditor(null);
                                                     setFiles((previous) =>
                                                         previous.filter(
                                                             (f) =>
@@ -171,10 +282,193 @@ export default function AssistantResources({ assistant }) {
                         ))}
                     </ul>
                 )}
-                {!loading && !files.length && (
+                {!loading && files?.length === 0 && (
                     <p className="text-sm text-gray-500 dark:text-gray-400">
                         {t("assistantDirectory.noMaterials")}
                     </p>
+                )}
+                {editor && (
+                    <div className="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+                        <label className="block space-y-1 text-sm">
+                            <span>{t("assistantDirectory.materialPath")}</span>
+                            <Input
+                                value={editor.path}
+                                dir="auto"
+                                disabled={busy || editor.exists}
+                                onChange={(e) =>
+                                    setEditor({
+                                        ...editor,
+                                        path: e.target.value,
+                                    })
+                                }
+                            />
+                        </label>
+                        {editor.editableText || !editor.exists ? (
+                            <label className="block space-y-1 text-sm">
+                                <span>
+                                    {t("assistantDirectory.materialContent")}
+                                </span>
+                                <textarea
+                                    dir="auto"
+                                    className="min-h-64 w-full rounded-lg border border-gray-300 bg-white p-3 font-mono text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
+                                    value={editor.content}
+                                    readOnly={!assistant.editable}
+                                    disabled={busy}
+                                    onChange={(e) =>
+                                        setEditor({
+                                            ...editor,
+                                            content: e.target.value,
+                                        })
+                                    }
+                                />
+                            </label>
+                        ) : (
+                            <p className="text-sm text-gray-600 dark:text-gray-400">
+                                {t("assistantDirectory.downloadMaterialHelp")}
+                            </p>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                            {assistant.editable &&
+                                (editor.editableText || !editor.exists) && (
+                                    <Button
+                                        disabled={
+                                            busy ||
+                                            !editor.path ||
+                                            (editor.exists &&
+                                                editor.content ===
+                                                    editor.original)
+                                        }
+                                        onClick={() =>
+                                            perform(async () => {
+                                                const { data } =
+                                                    await axios.put(
+                                                        `${base}/materials`,
+                                                        {
+                                                            path: editor.path,
+                                                            content:
+                                                                editor.content,
+                                                            expectedRevision:
+                                                                editor.revision,
+                                                        },
+                                                    );
+                                                setEditor({
+                                                    ...editor,
+                                                    exists: true,
+                                                    editableText: true,
+                                                    revision: data.revision,
+                                                    original: editor.content,
+                                                });
+                                                setFiles(
+                                                    (
+                                                        await axios.get(
+                                                            `${base}/materials`,
+                                                        )
+                                                    ).data.files,
+                                                );
+                                                setVersions(null);
+                                            })
+                                        }
+                                    >
+                                        {t("assistantDirectory.saveMaterial")}
+                                    </Button>
+                                )}
+                            <Button
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => {
+                                    setEditor(null);
+                                    setVersions(null);
+                                }}
+                            >
+                                {t(
+                                    assistant.editable
+                                        ? "assistantDirectory.discardMaterial"
+                                        : "Close",
+                                )}
+                            </Button>
+                            {editor.downloadUrl && (
+                                <a
+                                    href={editor.downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-10 items-center px-3 text-sm text-sky-700 dark:text-sky-300"
+                                >
+                                    {t("Download")}
+                                </a>
+                            )}
+                            {assistant.editable && editor.exists && (
+                                <Button
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                        setBusy(true);
+                                        try {
+                                            setVersions(
+                                                (
+                                                    await axios.get(
+                                                        `${base}/materials?path=${encodeURIComponent(editor.path)}&history=true`,
+                                                    )
+                                                ).data.versions,
+                                            );
+                                        } catch {
+                                            setError(
+                                                t(
+                                                    "assistantDirectory.materialsLoadError",
+                                                ),
+                                            );
+                                        } finally {
+                                            setBusy(false);
+                                        }
+                                    }}
+                                >
+                                    {t("assistantDirectory.materialHistory")}
+                                </Button>
+                            )}
+                        </div>
+                        {versions && (
+                            <div className="space-y-2 text-sm">
+                                {!versions.length && (
+                                    <p>
+                                        {t(
+                                            "assistantDirectory.noMaterialHistory",
+                                        )}
+                                    </p>
+                                )}
+                                {versions.map((version, index) => (
+                                    <div
+                                        key={`${version.revision}-${index}`}
+                                        className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-2 dark:border-gray-700"
+                                    >
+                                        <span dir="auto">
+                                            {new Date(
+                                                version.savedAt,
+                                            ).toLocaleString()}{" "}
+                                            · {version.summary}
+                                        </span>
+                                        <Button
+                                            variant="outline"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                setEditor({
+                                                    ...editor,
+                                                    content: version.content,
+                                                    editableText: true,
+                                                });
+                                                setVersions(null);
+                                            }}
+                                        >
+                                            {t(
+                                                "assistantDirectory.useMaterialVersion",
+                                            )}
+                                        </Button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                            {t("assistantDirectory.materialSaveHelp")}
+                        </p>
+                    </div>
                 )}
                 {assistant.editable && (
                     <div className="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-gray-800">
@@ -184,17 +478,34 @@ export default function AssistantResources({ assistant }) {
                                 value={folder}
                                 onChange={(e) => setFolder(e.target.value)}
                                 placeholder="skills/research"
-                                disabled={busy}
+                                disabled={busy || loading || materialsError}
                             />
                         </label>
                         <div className="flex flex-wrap gap-3">
+                            <Button
+                                variant="outline"
+                                disabled={busy || loading || materialsError}
+                                onClick={() => {
+                                    setEditor({
+                                        path: "skills/new-skill/SKILL.md",
+                                        content: "",
+                                        original: "",
+                                        revision: "missing",
+                                        exists: false,
+                                    });
+                                    setVersions(null);
+                                    setNotice("");
+                                }}
+                            >
+                                {t("assistantDirectory.writeMaterial")}
+                            </Button>
                             <label className="min-h-10 cursor-pointer focus-within:ring-2 focus-within:ring-sky-500 rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-600">
                                 <span>{t("assistantDirectory.upload")}</span>
                                 <input
                                     className="sr-only"
                                     type="file"
                                     multiple
-                                    disabled={busy}
+                                    disabled={busy || loading || materialsError}
                                     onChange={(e) => {
                                         const chosen = Array.from(
                                             e.target.files || [],
@@ -213,7 +524,7 @@ export default function AssistantResources({ assistant }) {
                                     type="file"
                                     multiple
                                     webkitdirectory=""
-                                    disabled={busy}
+                                    disabled={busy || loading || materialsError}
                                     onChange={(e) => {
                                         const chosen = Array.from(
                                             e.target.files || [],
@@ -230,6 +541,26 @@ export default function AssistantResources({ assistant }) {
                     </div>
                 )}
             </section>
+            {sharingError && (
+                <section className="space-y-3 border-t border-gray-200 pt-5 dark:border-gray-700">
+                    <h3 className="font-semibold">
+                        {t("assistantDirectory.sharing")}
+                    </h3>
+                    <p
+                        role="alert"
+                        className="text-sm text-red-700 dark:text-red-300"
+                    >
+                        {t("assistantDirectory.sharingLoadError")}
+                    </p>
+                    <Button
+                        variant="outline"
+                        className="min-h-10"
+                        onClick={() => setSharingRetry((value) => value + 1)}
+                    >
+                        {t("assistantDirectory.retrySharing")}
+                    </Button>
+                </section>
+            )}
             {sharing && (
                 <section className="space-y-3 border-t border-gray-200 pt-5 dark:border-gray-700">
                     <h3 className="font-semibold">

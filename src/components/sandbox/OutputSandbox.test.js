@@ -77,6 +77,29 @@ describe("OutputSandbox", () => {
         useSearchParams.mockReturnValue(new URLSearchParams(""));
     });
 
+    it("applies root and body styling edits after the frame is initialized", async () => {
+        const { rerender } = render(
+            <OutputSandbox content='<html class="first"><head></head><body class="paper"><p>Report</p></body></html>' />,
+        );
+        await waitForContentReady();
+        const iframe = screen.getByTitle("Output Sandbox");
+        expect(iframe.contentDocument.body.className).toBe("paper");
+        rerender(
+            <OutputSandbox content='<html class="revised" style="--accent:teal"><head></head><body class="ink"><p>Report</p></body></html>' />,
+        );
+        await waitFor(() =>
+            expect(iframe.contentDocument.body.className).toBe("ink"),
+        );
+        expect(iframe.contentDocument.documentElement.className).toBe(
+            "revised",
+        );
+        expect(
+            iframe.contentDocument.documentElement.style.getPropertyValue(
+                "--accent",
+            ),
+        ).toBe("teal");
+    });
+
     it("repairs legacy background generation in direct editor previews", async () => {
         render(
             <OutputSandbox

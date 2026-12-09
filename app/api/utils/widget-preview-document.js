@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { GENERATED_HTML_BASE_CSS } from "../../../src/utils/generatedHtmlTheme.js";
 
 export const WIDGET_PREVIEW_ORIGIN = "https://widget-preview.invalid";
 export const WIDGET_TAILWIND_URL =
@@ -29,8 +30,8 @@ window.alert=()=>{};window.confirm=()=>false;window.prompt=()=>null;window.open=
 `;
     $("head").prepend(
         `<meta charset="utf-8"><meta name="viewport" content="width=${width}, initial-scale=1"><script>${bootstrap}</script><style>
-html,body{margin:0;padding:0;width:100%}html{height:auto}body{font-family:system-ui,-apple-system,sans-serif;min-height:auto;height:auto;background:#fff}
-html[data-theme="dark"] body{background-color:#1f2937}html[data-theme="dark"]{color-scheme:dark}html[data-theme="light"]{color-scheme:light}img{max-width:100%;height:auto}
+${GENERATED_HTML_BASE_CSS}
+@layer concierge-base { :where(html,body){margin:0;padding:0} :where(html){height:auto} :where(body){min-height:auto;height:auto} }
 </style><script src="${WIDGET_TAILWIND_URL}"></script>`,
     );
     // Defense in depth: even fetch, images, CSS imports, forms and workers cannot

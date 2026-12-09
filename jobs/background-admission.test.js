@@ -478,3 +478,53 @@ it("quarantines assistant capacity on uncertain failure until its lease expires"
         await mockRedis.pttl("background:assistants:task:task"),
     ).toBeGreaterThan(20 * 60 * 1000);
 });
+
+it("atomically caps specialist creation across replicas and leaves other users independent", async () => {
+    const { RESERVE_ASSISTANT_CREATION } = await import(
+        "../app/api/utils/assistant-creation-rate.mjs"
+    );
+    const reserve = (owner, key) =>
+        mockRedis.eval(RESERVE_ASSISTANT_CREATION, 1, `creation:${owner}`, key);
+    const results = await Promise.all(
+        Array.from({ length: 50 }, (_, i) => reserve("a", `key-${i}`)),
+    );
+    expect(results.filter(Boolean)).toHaveLength(24);
+    expect(await reserve("a", "key-0")).toBe(1);
+    expect(await reserve("a", "new-key")).toBe(0);
+    expect(await reserve("b", "new-key")).toBe(1);
+    expect(await mockRedis.pttl("creation:a")).toBeGreaterThan(0);
+    await mockRedis.zadd("creation:a", Date.now() - 3600001, "key-0");
+    expect(await reserve("a", "new-key")).toBe(1);
+});
+
+it("admits interactive file-review jobs even when scheduled background run slots are full", async () => {
+    const now = Date.now() + 60_000;
+    for (let i = 0; i < 6; i += 1) {
+        await mockRedis.zadd("background:runs:active", now, `digest-${i}`);
+    }
+    await mockRedis.set("background:runs:owner:user", "digest-0", "PX", 60_000);
+    Task.findById.mockResolvedValue({
+        _id: "review-task",
+        owner: "user",
+        type: "file-review",
+        status: "completed",
+        reviewGeneration: 0,
+    });
+    const moveToDelayed = jest.fn();
+    await processWithBackgroundAdmission(
+        {
+            id: "review-job",
+            data: {
+                type: "file-review",
+                taskId: "review-task",
+                userId: "user",
+                reviewGeneration: 0,
+            },
+            moveToDelayed,
+        },
+        "lock",
+        jest.fn(),
+    );
+    expect(moveToDelayed).not.toHaveBeenCalled();
+    expect(Task.findById).toHaveBeenCalledWith("review-task");
+});

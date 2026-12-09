@@ -11,8 +11,15 @@ import {
 } from "../utils/media-service-utils.js";
 import { createAutomationStorageTarget } from "../../../src/utils/storageTargets.js";
 import { AUTOMATION_HOME_WIDGET_RULES } from "../../../src/utils/homeWidgetCraft.js";
+import {
+    GENERATED_HTML_DESIGN_GUIDE,
+    GENERATED_HTML_REPORT_GUIDE,
+} from "../../../src/utils/generatedHtmlDesign.js";
+import { GENERATED_HTML_BASE_CSS } from "../../../src/utils/generatedHtmlTheme.js";
+import { applyGeneratedHtmlTheme } from "../utils/generated-html-theme.js";
 import { resolveShareAccess } from "../utils/shareAccess.js";
 import User from "../models/user.mjs";
+import { taskOutputFileInstructions } from "../utils/task-html-output.mjs";
 
 export const AUTOMATION_MD = "AUTOMATION.md";
 export const AUTOMATION_TASK_TYPE = "automation-run";
@@ -219,23 +226,30 @@ export function parseAutomationTaskOutput(taskOrData) {
     };
 }
 
-export function buildAutomationHtmlOutputContract() {
-    return `Return ONLY a JSON object with this shape:
-{
-  "summary": "short Markdown summary of what you produced",
-  "html": "<!doctype html>...",
-  "widgetHtml": "<!doctype html>..."
-}
+export function buildAutomationHtmlOutputContract({ outputDirectory } = {}) {
+    return `For inline output, return ONLY a JSON object with these fields:
+- "summary": a short Markdown summary of what you produced.
+- "html": the complete report HTML, including all report content.
+- "widgetHtml": the complete Home widget HTML.
 
-The html field must be a complete, simple, self-contained HTML document. Do not include script tags or inline JavaScript.
+Concierge publishes the actual HTML in these fields. Never replace it with a path, link, ellipsis, or a claim that the full content was saved elsewhere.
+${taskOutputFileInstructions(outputDirectory)}
 
+SHARED DESIGN GUIDANCE (both fields):
+${GENERATED_HTML_DESIGN_GUIDE}
+
+FULL REPORT — html:
+The html field must be a complete, self-contained HTML document. Do not include script tags or inline JavaScript.
+${GENERATED_HTML_REPORT_GUIDE}
+
+HOME WIDGET — widgetHtml only:
 The widgetHtml field must also be a complete, simple, self-contained HTML document with no script tags or inline JavaScript.
 ${AUTOMATION_HOME_WIDGET_RULES}
 
 Apply citation rules per field: summary uses Markdown :cd_source[searchResultId] citations; html and widgetHtml use HTML source links. Do not copy citation markers from a previous report into the new HTML.
 ${HTML_CITATION_RULES}
 
-Both HTML documents must support light and dark themes. Use explicit colors for every background, text, border, card, table, form, icon/SVG, and shadow. Include CSS keyed off html[data-theme="dark"], plus an @media (prefers-color-scheme: dark) fallback so the document still works outside Concierge's theme wrapper. Do not rely on browser defaults for readability.`;
+Use plain inline CSS, not remote stylesheets or Tailwind scripts: reports run with scripts and external stylesheets disabled. Follow the shared design guide's theme and template precedence rules in both documents.`;
 }
 
 export function resolveAutomationRunHtml(task, { variant } = {}) {
@@ -325,15 +339,8 @@ export function sanitizeGeneratedHtml(html) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    :root { color-scheme: light; }
-    html[data-theme="dark"] { color-scheme: dark; }
-    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 1rem; color: #111827; background: #ffffff; }
-    html[data-theme="dark"] body { color: #f3f4f6; background: #111827; }
-    @media (prefers-color-scheme: dark) {
-      html:not([data-theme="light"]) { color-scheme: dark; }
-      html:not([data-theme="light"]) body { color: #f3f4f6; background: #111827; }
-    }
-    img { max-width: 100%; height: auto; }
+    ${GENERATED_HTML_BASE_CSS}
+    @layer concierge-base { :where(body) { padding: 1rem; } }
   </style>
 </head>
 <body>
@@ -343,56 +350,7 @@ ${sanitized}
 }
 
 export function applyAutomationHtmlTheme(html, theme = "light") {
-    const safeTheme = theme === "dark" ? "dark" : "light";
-    const themeStyle = `<style id="concierge-automation-theme">
-:root { color-scheme: light; }
-html[data-theme="dark"] { color-scheme: dark; }
-html[data-theme="dark"] body { background: #0f172a !important; color: #e5e7eb !important; }
-html[data-theme="dark"] article,
-html[data-theme="dark"] section,
-html[data-theme="dark"] aside,
-html[data-theme="dark"] table,
-html[data-theme="dark"] pre,
-html[data-theme="dark"] code,
-html[data-theme="dark"] .card { background-color: #111827 !important; color: #e5e7eb !important; border-color: #374151 !important; }
-html[data-theme="dark"] h1,
-html[data-theme="dark"] h2,
-html[data-theme="dark"] h3,
-html[data-theme="dark"] h4,
-html[data-theme="dark"] h5,
-html[data-theme="dark"] h6 { color: #f9fafb; }
-html[data-theme="dark"] a { color: #7dd3fc; }
-html[data-theme="dark"] input,
-html[data-theme="dark"] textarea,
-html[data-theme="dark"] select,
-html[data-theme="dark"] button { background-color: #1f2937; color: #f9fafb; border-color: #4b5563; }
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) { color-scheme: dark; }
-  html:not([data-theme="light"]) body { background: #0f172a !important; color: #e5e7eb !important; }
-}
-</style>`;
-    let themedHtml = String(html || "");
-
-    if (/<html\b[^>]*>/i.test(themedHtml)) {
-        themedHtml = themedHtml.replace(/<html\b([^>]*)>/i, (_match, attrs) => {
-            const normalizedAttrs = String(attrs || "").replace(
-                /\sdata-theme=(["']).*?\1/i,
-                "",
-            );
-            return `<html${normalizedAttrs} data-theme="${safeTheme}">`;
-        });
-    }
-
-    if (/<\/head>/i.test(themedHtml)) {
-        themedHtml = themedHtml.replace(/<\/head>/i, `${themeStyle}</head>`);
-    } else if (/<html\b[^>]*>/i.test(themedHtml)) {
-        themedHtml = themedHtml.replace(
-            /<html\b[^>]*>/i,
-            (match) => `${match}<head>${themeStyle}</head>`,
-        );
-    }
-
-    return themedHtml;
+    return applyGeneratedHtmlTheme(html, theme);
 }
 
 export function buildHtmlPreview(html) {
@@ -461,9 +419,14 @@ function normalizeScheduleDays(input) {
 }
 
 export function normalizeSchedule(input = {}) {
-    const frequency = ["manual", "hourly", "daily", "weekly", "files"].includes(
-        input.frequency,
-    )
+    const frequency = [
+        "manual",
+        "hourly",
+        "daily",
+        "weekly",
+        "files",
+        "once",
+    ].includes(input.frequency)
         ? input.frequency
         : "manual";
 
@@ -481,6 +444,7 @@ export function normalizeSchedule(input = {}) {
 
     return {
         frequency,
+        ...(frequency === "once" ? { runAt: input.runAt || null } : {}),
         ...(frequency === "files"
             ? {
                   watchPath:
@@ -601,6 +565,10 @@ export function calculateNextRunAt(
 ) {
     const schedule = normalizeSchedule(scheduleInput);
     if (schedule.frequency === "manual") return null;
+    if (schedule.frequency === "once") {
+        const at = new Date(schedule.runAt);
+        return at > fromDate ? at : null;
+    }
     if (schedule.frequency === "files")
         return new Date(fromDate.getTime() + 60000);
 
@@ -740,11 +708,16 @@ export async function writeAutomationOutputFile({
     return `automations/${subPath}/${safeName}`;
 }
 
-export async function listAutomationSupportingFiles(userContextId, slug) {
-    const files = await listAutomationFiles(userContextId, slug);
+export async function listAutomationSupportingFiles(
+    userContextId,
+    slug,
+    options,
+) {
+    const files = await listAutomationFiles(userContextId, slug, options);
     return files.filter((file) => {
-        const name = file.name || file.filename || "";
+        const name = file.blobPath || file.name || file.filename || "";
         return (
+            name !== AUTOMATION_MD &&
             !name.endsWith(`/${AUTOMATION_MD}`) &&
             file.filename !== AUTOMATION_MD &&
             !name.includes("/outputs/")

@@ -2,8 +2,8 @@ import { Inter } from "next/font/google";
 import { cookies } from "next/headers";
 import config from "../config";
 import App from "../src/App";
+import { getCurrentUserForClient } from "./api/utils/current-user-for-client";
 import { getRecentChatsOfCurrentUser } from "./api/chats/_lib";
-import { getCurrentUser } from "./api/utils/auth";
 import Providers from "./providers";
 import classNames from "./utils/class-names";
 import {
@@ -39,10 +39,15 @@ const transcribeAlternateModelOption = getTranscribeAlternateModelOption();
 const realtimeAudio = getRealtimeAudioPublicConfig();
 const shouldPrefetchShellData = process.env.NODE_ENV !== "development";
 
+/** Shared with Open Graph / Twitter Card (Facebook, LinkedIn, etc.). */
 const SOCIAL_DESCRIPTION =
     process.env.NEXT_PUBLIC_SITE_DESCRIPTION ||
-    "Concierge - AI workspace for research, writing, and collaboration.";
+    "Concierge — AI workspace for research, writing, and collaboration.";
 
+/**
+ * Absolute og:image URL is required for Facebook and LinkedIn crawlers.
+ * Uses the same colored logo as the favicon (locale via i18next cookie).
+ */
 export async function generateMetadata() {
     const cookieStore = await cookies();
     const language = cookieStore.get("i18next")?.value || "en";
@@ -113,9 +118,7 @@ export default async function RootLayout({ children }) {
     if (shouldPrefetchShellData) {
         await queryClient.prefetchQuery({
             queryKey: ["currentUser"],
-            queryFn: async () => {
-                return (await getCurrentUser()).toJSON();
-            },
+            queryFn: getCurrentUserForClient,
             staleTime: Infinity,
         });
 

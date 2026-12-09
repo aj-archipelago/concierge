@@ -61,6 +61,11 @@ export function stripCanvasPersistContent(content) {
         featuredImageUrl: _featuredImageUrl,
         htmlStatus: _htmlStatus,
         htmlError: _htmlError,
+        htmlPrompt: _htmlPrompt,
+        htmlStage: _htmlStage,
+        htmlPlan: _htmlPlan,
+        htmlStartedAt: _htmlStartedAt,
+        fileStatus: _fileStatus,
         ...rest
     } = content;
     if (hasReloadSource) {
@@ -279,6 +284,10 @@ function buildCanvasTabMetadata(content = {}) {
         workspacePath: content.workspacePath,
         htmlStatus: content.htmlStatus,
         htmlError: content.htmlError,
+        htmlPrompt: content.htmlPrompt,
+        htmlStage: content.htmlStage,
+        htmlPlan: content.htmlPlan,
+        htmlStartedAt: content.htmlStartedAt,
         canvasChrome: content.canvasChrome,
         appletId: content.appletId,
         appletViewMode: content.appletViewMode,
@@ -289,6 +298,8 @@ function buildCanvasTabMetadata(content = {}) {
         appletActiveVersionNumber: content.appletActiveVersionNumber,
         appletIsViewingDraft: content.appletIsViewingDraft,
         workspaceContentVersion: content.workspaceContentVersion,
+        fileStatus: content.fileStatus,
+        newArticle: content.newArticle,
     };
 
     return Object.fromEntries(

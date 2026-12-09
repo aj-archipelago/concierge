@@ -12,7 +12,8 @@ import ChatContent from "./ChatContent";
 import config from "../../../config";
 import { useRouter, usePathname } from "next/navigation";
 import { AuthContext } from "../../App.js";
-import { useGetActiveChat, useUpdateChat } from "../../../app/queries/chats"; // Add this import at the top
+import { useUpdateChat } from "../../../app/queries/chats";
+import { useWindowPinnedChat } from "../../hooks/useWindowPinnedChat";
 import { useEntities } from "../../hooks/useEntities";
 import ActiveToolsList from "./ActiveToolsList";
 import {
@@ -46,9 +47,10 @@ function ChatBox() {
     const { direction } = useContext(LanguageContext);
     const router = useRouter();
     const pathname = usePathname(); // Get the current pathname
-    const activeChat = useGetActiveChat()?.data;
-    const chatContentInstanceKey = activeChat?._id
-        ? `chatbox:${String(activeChat._id)}`
+    const { data: activeChat, chatId: pinnedChatId } = useWindowPinnedChat();
+    const effectiveChatId = pinnedChatId || activeChat?._id || null;
+    const chatContentInstanceKey = effectiveChatId
+        ? `chatbox:${String(effectiveChatId)}`
         : "chatbox:default";
 
     const { entities, defaultEntityId } = useEntities(aiName, {
@@ -68,9 +70,9 @@ function ChatBox() {
     const [showClearConfirm, setShowClearConfirm] = useState(false);
 
     const handleClearChat = () => {
-        if (activeChat?._id) {
+        if (effectiveChatId) {
             updateChatHook.mutate({
-                chatId: activeChat._id,
+                chatId: effectiveChatId,
                 messages: [],
                 title: "",
             });
@@ -205,7 +207,7 @@ function ChatBox() {
                         <Maximize2
                             onClick={(e) => {
                                 e.stopPropagation();
-                                const chatId = activeChat?._id;
+                                const chatId = effectiveChatId;
                                 router.push(
                                     chatId ? `/chat/${chatId}` : "/chat",
                                 );
@@ -249,7 +251,7 @@ function ChatBox() {
     if (statePosition === "full") {
         return (
             <ChatActivityProvider
-                chatId={activeChat?._id}
+                chatId={effectiveChatId}
                 entityId={selectedEntityId}
             >
                 <div className="chat-full-container bg-white dark:bg-gray-800">
@@ -265,6 +267,7 @@ function ChatBox() {
                     <ChatContent
                         key={chatContentInstanceKey}
                         chat={activeChat}
+                        urlChatId={effectiveChatId}
                         entities={entities}
                         selectedEntityId={selectedEntityId}
                         entityIconSize="lg"
@@ -279,7 +282,7 @@ function ChatBox() {
     } else {
         return (
             <ChatActivityProvider
-                chatId={activeChat?._id}
+                chatId={effectiveChatId}
                 entityId={selectedEntityId}
             >
                 <div
@@ -344,6 +347,7 @@ function ChatBox() {
                                 <ChatContent
                                     key={chatContentInstanceKey}
                                     chat={activeChat}
+                                    urlChatId={effectiveChatId}
                                     displayState={statePosition}
                                     container={"chatbox"}
                                     entities={entities}

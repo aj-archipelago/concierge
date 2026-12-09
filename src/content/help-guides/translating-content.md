@@ -19,6 +19,8 @@ Concierge provides AI-powered translation for text, documents, and video content
 
 Roman Urdu, Punjabi, and Hindi are available as translation targets when the selected translation model or provider supports them. Google TranslateLLM appears as a model choice when it is enabled for your workspace.
 
+Choose **Gemini 4 Argon** for reasoning or **Gemini 3.8 Flash** for faster translation. Saved Google translation selections move to these models automatically.
+
 ### Document Translation
 
 - Upload a document file (PDF, DOCX, etc.) for translation

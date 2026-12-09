@@ -1,3 +1,8 @@
+import {
+    saveAtlassianApiGrant,
+    installLegacyAtlassianMcp,
+} from "../../../utils/atlassian-api-grant.mjs";
+import { getConnectorConfiguration } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import User from "../../../models/user.mjs";
@@ -94,8 +99,11 @@ export async function GET(request) {
         });
     }
 
-    const clientId = process.env.NEXT_PUBLIC_ATLASSIAN_CLIENT_ID;
-    const clientSecret = process.env.JIRA_CLIENT_SECRET;
+    const providerConfig = await getConnectorConfiguration("atlassian");
+    const clientId = providerConfig.enabled
+        ? providerConfig.values.clientId
+        : null;
+    const clientSecret = providerConfig.values.clientSecret;
 
     if (!clientId || !clientSecret) {
         return new NextResponse(
@@ -141,7 +149,6 @@ export async function GET(request) {
             });
         }
 
-        const mcpServers = { ...(user.mcpServers || {}) };
         const serverConfig = {
             type: "streamable-http",
             url: MCP_ATLASSIAN_URL,
@@ -153,21 +160,16 @@ export async function GET(request) {
                 ? Date.now() + tokenData.expires_in * 1000
                 : undefined,
         };
-        mcpServers.atlassian = serverConfig;
-        // Also save to atlassian_api — this 3LO token has direct Jira API
-        // access and is used by the applet SDK's service-token endpoint.
-        mcpServers.atlassian_api = serverConfig;
-
-        user.mcpServers = mcpServers;
-        await user.save();
-
-        // Build runtime config for mid-turn MCP re-initialization (no refreshToken)
-        const runtimeConfig = {
-            type: serverConfig.type,
-            url: serverConfig.url,
-            headers: serverConfig.headers,
-            expiresAt: serverConfig.expiresAt,
-        };
+        await saveAtlassianApiGrant(user, serverConfig);
+        const installed = await installLegacyAtlassianMcp(user, serverConfig);
+        const runtimeConfig = installed
+            ? {
+                  type: serverConfig.type,
+                  url: serverConfig.url,
+                  headers: serverConfig.headers,
+                  expiresAt: serverConfig.expiresAt,
+              }
+            : null;
 
         const closePopupHtml = `
 <!DOCTYPE html>

@@ -1,4 +1,6 @@
 "use client";
+import { deliveredChatHtmlPath } from "../../utils/deliveredChatHtml";
+import { waitForAssistantSave } from "../../utils/pendingModelSaves";
 
 import React, {
     useCallback,
@@ -41,6 +43,7 @@ import axios from "../../../app/utils/axios-client";
 import { useRouter, usePathname } from "next/navigation";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import {
+    openCanvasForChat,
     updateCanvasTab,
     updateCanvasTabForChat,
 } from "../../stores/chatSlice";
@@ -84,6 +87,7 @@ import {
 } from "../../utils/assistantInlinePayload";
 import { useResolvedAgentModel } from "../../hooks/useResolvedAgentModel";
 import { buildHtmlWorkspaceRefreshContent } from "../../utils/canvasWorkspaceRefresh";
+import { createLatestWorkspaceReader } from "../../utils/latestWorkspaceRead";
 
 const contextMessageCount = 50;
 const LOCAL_SEND_ERROR_CLEAR_DELAY_MS = 4000;
@@ -117,6 +121,7 @@ const buildDisplayedMessages = (draftPair, settledMessages) => {
 
 const createStoppedAssistantMessage = ({
     chatId,
+    partialText,
     selectedEntityId = null,
     t,
 }) => {
@@ -129,16 +134,23 @@ const createStoppedAssistantMessage = ({
     });
 
     return {
-        payload: [
-            serializeAssistantPayloadItem(toolEvent),
-            serializeAssistantPayloadItem(
-                createAssistantTextItem(
-                    t(
-                        "Stopped generating the response. You can continue the conversation from here.",
-                    ),
-                ),
-            ),
-        ],
+        payload: partialText
+            ? [
+                  serializeAssistantPayloadItem(
+                      createAssistantTextItem(partialText),
+                  ),
+                  serializeAssistantPayloadItem(toolEvent),
+              ]
+            : [
+                  serializeAssistantPayloadItem(toolEvent),
+                  serializeAssistantPayloadItem(
+                      createAssistantTextItem(
+                          t(
+                              "Stopped generating the response. You can continue the conversation from here.",
+                          ),
+                      ),
+                  ),
+              ],
         sender: "assistant",
         sentTime,
         direction: "incoming",
@@ -323,7 +335,7 @@ function ChatContent({
     displayState = "full",
     container = "chatpage",
     viewingChat = null,
-    chat = null,
+    chat: chatProp = null,
     urlChatId = null,
     selectedEntityId: selectedEntityIdFromProp,
     entities,
@@ -332,6 +344,20 @@ function ChatContent({
     onCopyAndContinue,
     copyInProgress = false,
 }) {
+    const normalizedUrlChatId =
+        urlChatId && urlChatId !== "undefined" && urlChatId !== "null"
+            ? String(urlChatId)
+            : "";
+    // Never render or submit against a chat payload whose _id disagrees with
+    // the explicit chatId bound to this view.
+    const chat =
+        chatProp &&
+        (!normalizedUrlChatId ||
+            Boolean(viewingChat?.readOnly) ||
+            !chatProp._id ||
+            String(chatProp._id) === normalizedUrlChatId)
+            ? chatProp
+            : null;
     const { t, i18n } = useTranslation();
     const { report: reportActivity } = useChatActivity();
     const isRTL = i18n.dir() === "rtl";
@@ -889,6 +915,14 @@ function ChatContent({
     // workspace file is the source of truth — bumping workspaceContentVersion
     // tells useArticleEditor to re-read it. For HTML preview tabs we fetch
     // the file body and stuff it into the tab.
+    const workspaceReaderRef = useRef(null);
+    if (!workspaceReaderRef.current) {
+        workspaceReaderRef.current = createLatestWorkspaceReader();
+    }
+    useEffect(() => {
+        const reader = workspaceReaderRef.current;
+        return () => reader.cancel();
+    }, []);
     const handleStreamCompleteHtmlFallback = useCallback(
         async ({ source = "tool" } = {}) => {
             const targetChatId = effectiveChatId
@@ -930,25 +964,40 @@ function ChatContent({
                     entityId: selectedEntityIdFromProp,
                     path: tab.content.workspacePath,
                 });
-                const res = await fetch(`/api/workspace/file?${params}`);
-                if (!res.ok) return;
-                const htmlContent = await res.text();
-                const refreshContent = buildHtmlWorkspaceRefreshContent(
-                    tab.content,
-                    htmlContent,
-                );
-                if (!refreshContent) return;
-                dispatch(
-                    targetChatId
-                        ? updateCanvasTabForChat({
-                              chatId: targetChatId,
-                              tabId: targetTabId,
-                              content: refreshContent,
-                          })
-                        : updateCanvasTab({
-                              tabId: targetTabId,
-                              content: refreshContent,
-                          }),
+                await workspaceReaderRef.current.read(
+                    JSON.stringify([targetChatId, targetTabId]),
+                    `/api/workspace/file?${params}`,
+                    (htmlContent) => {
+                        const current = getCanvasSnapshotForChat(targetChatId);
+                        const currentTab = current.canvasTabs.find(
+                            (entry) => entry.id === targetTabId,
+                        );
+                        if (
+                            current.activeTabId !== targetTabId ||
+                            currentTab?.content?.workspacePath !==
+                                tab.content.workspacePath ||
+                            currentTab.content.htmlContent !==
+                                tab.content.htmlContent
+                        )
+                            return;
+                        const refreshContent = buildHtmlWorkspaceRefreshContent(
+                            currentTab.content,
+                            htmlContent,
+                        );
+                        if (!refreshContent) return;
+                        dispatch(
+                            targetChatId
+                                ? updateCanvasTabForChat({
+                                      chatId: targetChatId,
+                                      tabId: targetTabId,
+                                      content: refreshContent,
+                                  })
+                                : updateCanvasTab({
+                                      tabId: targetTabId,
+                                      content: refreshContent,
+                                  }),
+                        );
+                    },
                 );
             } catch {
                 // Best-effort — ignore failures
@@ -969,9 +1018,7 @@ function ChatContent({
                 toolInfo?.requestId ||
                 queryClient.getQueryData(["chat", effectiveChatId])
                     ?.activeSubscriptionId ||
-                chat?.activeSubscriptionId ||
-                toolInfo?.chatId ||
-                effectiveChatId;
+                chat?.activeSubscriptionId;
 
             if (!toolCallbackId || !requestId) {
                 return false;
@@ -983,6 +1030,7 @@ function ChatContent({
                     variables: {
                         requestId: String(requestId),
                         toolCallbackId,
+                        executionId: toolInfo.executionId,
                     },
                 });
                 return response?.data?.clientToolHeartbeat === true;
@@ -1002,9 +1050,7 @@ function ChatContent({
                 toolInfo.requestId ||
                 queryClient.getQueryData(["chat", effectiveChatId])
                     ?.activeSubscriptionId ||
-                chat?.activeSubscriptionId ||
-                toolInfo.chatId ||
-                effectiveChatId;
+                chat?.activeSubscriptionId;
 
             const submitToolResult = async (
                 result,
@@ -1023,6 +1069,7 @@ function ChatContent({
                         variables: {
                             requestId: String(requestId),
                             toolCallbackId,
+                            executionId: toolInfo.executionId,
                             result: success
                                 ? JSON.stringify(result)
                                 : resultData,
@@ -1048,7 +1095,9 @@ function ChatContent({
                         return true;
                     } catch {
                         toast.error(
-                            "Failed to report tool result to server. The tool may not complete properly.",
+                            t(
+                                "The action ran, but its result could not be confirmed. Check the current state before trying again.",
+                            ),
                         );
                         return false;
                     }
@@ -1138,9 +1187,10 @@ function ChatContent({
                     throw new Error(result.error || "Tool execution failed");
                 }
 
-                if (!(await submitToolResult(result.data, true))) {
-                    throw new Error("Failed to submit tool result to server");
-                }
+                // Delivery failure does not turn a completed action into an
+                // execution failure. Retry only the original result; never
+                // replace it with a contradictory failure receipt.
+                await submitToolResult(result.data, true);
             } catch (error) {
                 try {
                     await submitToolResult(
@@ -1354,7 +1404,36 @@ function ChatContent({
                 }
             }
 
-            if (isCurrentChat) {
+            if (
+                mountedRef.current &&
+                targetChatId === activeChatIdRef.current
+            ) {
+                const path =
+                    outcome === "done" &&
+                    deliveredChatHtmlPath(payload, targetChatId);
+                const snapshot = getCanvasSnapshotForChat(targetChatId);
+                if (
+                    path &&
+                    !snapshot.canvasTabs.some(
+                        (tab) => tab.content?.workspacePath === path,
+                    )
+                ) {
+                    const filename = path.split("/").at(-1);
+                    dispatch(
+                        openCanvasForChat({
+                            chatId: targetChatId,
+                            canvas: {
+                                type: "html",
+                                title: filename,
+                                filename,
+                                workspacePath: path,
+                                deliveredHtml: true,
+                                canvasChrome: "hidden",
+                            },
+                        }),
+                    );
+                    return;
+                }
                 await handleStreamCompleteHtmlFallback({
                     source: "stream-complete",
                 });
@@ -1367,6 +1446,8 @@ function ChatContent({
             reportActivity,
             queryClient,
             syncCommittedChat,
+            dispatch,
+            getCanvasSnapshotForChat,
             handleStreamCompleteHtmlFallback,
         ],
     );
@@ -1524,20 +1605,23 @@ function ChatContent({
         isServiceUnavailable && !isStreaming && !isWaitingForServer;
 
     const handleStopStreaming = useCallback(async () => {
-        reportActivity({ outcome: "stopped", busy: false });
         const targetChatId = String(
             streamingChatId || effectiveChatId || chatId || "",
         );
         const cachedChat = targetChatId
             ? queryClient.getQueryData(["chat", targetChatId])
             : null;
-        const requestId = String(
-            cachedChat?.activeSubscriptionId ||
-                chat?.activeSubscriptionId ||
-                "",
-        );
+        const requestId = chat?.activeSubscriptionId;
+        if (
+            !requestId ||
+            (cachedChat && cachedChat.activeSubscriptionId !== requestId)
+        )
+            return;
+        reportActivity({ outcome: "stopped", busy: false });
         const stoppedAssistantMessage = createStoppedAssistantMessage({
             chatId: targetChatId,
+            partialText: queryClient.getQueryData(["stream", targetChatId])
+                ?.streamingContent,
             selectedEntityId: selectedEntityIdFromProp,
             t,
         });
@@ -1560,41 +1644,30 @@ function ChatContent({
         }
 
         try {
-            if (requestId) {
-                try {
-                    await client.mutate({
-                        mutation: MUTATIONS.CANCEL_REQUEST,
-                        variables: {
-                            requestId,
-                        },
-                    });
-                } catch (cancelError) {
-                    console.error(
-                        "Failed to cancel active chat request; falling back to stopRequested cleanup:",
-                        cancelError,
-                    );
-                }
-            }
-
-            const stoppedChat = await updateChatHook.mutateAsync({
+            await updateChatHook.mutateAsync({
                 chatId: targetChatId,
+                stopSubscriptionId: requestId,
                 appendMessage: stoppedAssistantMessage,
                 isChatLoading: false,
                 stopRequested: true,
                 selectedEntityId: selectedEntityIdFromProp,
             });
-            const normalizedStoppedChat = normalizeChatForCache(
-                cachedChat,
-                stoppedChat,
-            );
-            queryClient.setQueryData(
-                ["chat", targetChatId],
-                normalizedStoppedChat,
-            );
-            ensureChatInActiveChats(queryClient, normalizedStoppedChat);
-            syncChatToListCaches(queryClient, normalizedStoppedChat);
+            if (activeChatIdRef.current === targetChatId) {
+                setDraftPair((current) =>
+                    current?.assistantMessage === stoppedAssistantMessage
+                        ? null
+                        : current,
+                );
+            }
         } catch (error) {
             handleError(error);
+        } finally {
+            await client
+                .mutate({
+                    mutation: MUTATIONS.CANCEL_REQUEST,
+                    variables: { requestId },
+                })
+                .catch(handleError);
         }
     }, [
         streamingChatId,
@@ -1818,9 +1891,9 @@ function ChatContent({
                     maxRecentChats: 20,
                 });
 
-                // OpenAI API requires all system messages to be at the beginning
-                // Insert page context as system message at the start of conversation
-                conversation.unshift({
+                // Keep saved conversation prefixes intact. This remains a system
+                // instruction; each provider adapter preserves that authority.
+                conversation.push({
                     role: "system",
                     content: finalPageContext,
                 });
@@ -1849,8 +1922,12 @@ function ChatContent({
                     Object.keys(userInfoData).length > 0
                         ? JSON.stringify(userInfoData)
                         : "";
+                await waitForAssistantSave(
+                    currentSelectedEntityId || user?.personalEntityId,
+                );
                 persistResolvedAgentModel(resolvedAgentModel);
 
+                performance.mark(`chat:${currentChatId}:submit`);
                 // POST to stream endpoint with conversation data
                 const response = await fetch(
                     `/api/chats/${currentChatId}/stream`,
@@ -1861,6 +1938,11 @@ function ChatContent({
                         },
                         body: JSON.stringify({
                             conversation,
+                            sourceMessage: String(
+                                persistedChat?.lastMessageSequence ||
+                                    messageToPersist.sentTime ||
+                                    "",
+                            ),
                             aiName:
                                 entities?.find(
                                     (e) => e.id === currentSelectedEntityId,
@@ -1922,7 +2004,7 @@ function ChatContent({
                       })
                     : {
                           payload: t(
-                              "Something went wrong trying to respond to your request. Please try something else or start over to continue.",
+                              "Stopped generating the response. You can continue the conversation from here.",
                           ),
                           sender: "assistant",
                           sentTime: new Date().toISOString(),
@@ -2066,25 +2148,27 @@ function ChatContent({
     // The UI waits for the stream to echo a matching toolMessage event
     // so the persisted and live views stay in sync.
     const handleInjectMessage = useCallback(
-        async (messageText) => {
+        async (messageText, messageId) => {
             const requestId = chat?.activeSubscriptionId;
-            if (!requestId || !messageText) return;
+            if (!requestId || !messageText) return false;
 
             // Inject into the backend agent loop
             try {
-                await client.mutate({
+                const result = await client.mutate({
                     mutation: MUTATIONS.INJECT_AGENT_MESSAGE,
                     variables: {
                         requestId: String(requestId),
                         message: messageText,
+                        messageId,
                     },
                 });
+                return result.data?.injectAgentMessage === true;
             } catch (error) {
                 console.error("Failed to inject message:", error);
-                toast.error(t("Failed to send message to agent"));
+                return false;
             }
         },
-        [chat?.activeSubscriptionId, client, t],
+        [chat?.activeSubscriptionId, client],
     );
 
     // Stable callback wrappers — always the same reference, always call latest version.
@@ -2115,6 +2199,12 @@ function ChatContent({
             }
         },
     );
+    const openingCanvas = getCanvasSnapshotForChat(effectiveChatId);
+    const openingContent =
+        openingCanvas.canvasTabs.find(
+            (tab) => tab.id === openingCanvas.activeTabId,
+        )?.content || openingCanvas.canvasContent;
+    const openingAppletId = chat?.discussionAppletId;
     const idleOpening = {
         enabled:
             !instantOnly &&
@@ -2125,6 +2215,17 @@ function ChatContent({
             !isStreaming,
         entityId: selectedEntityIdFromProp,
         createdAt: chat?.createdAt,
+        appletContext:
+            openingAppletId &&
+            String(openingContent?.appletId) === String(openingAppletId)
+                ? {
+                      appletId: String(openingAppletId),
+                      viewMode:
+                          openingContent.appletViewMode === "widget"
+                              ? "widget"
+                              : "full",
+                  }
+                : undefined,
         onStateChange: handleOpeningState,
         onCommitted: handleOpeningCommitted,
     };
@@ -2345,8 +2446,16 @@ function ChatContent({
                     sendBlocked={isSendBlocked}
                     viewingReadOnlyChat={viewingReadOnlyChat}
                     isStreaming={isStreaming}
-                    onStopStreaming={stableStopStreaming}
-                    onInjectMessage={stableInjectMessage}
+                    onStopStreaming={
+                        chat?.activeSubscriptionId
+                            ? stableStopStreaming
+                            : undefined
+                    }
+                    onInjectMessage={
+                        chat?.activeSubscriptionId
+                            ? stableInjectMessage
+                            : undefined
+                    }
                     onCopyAndContinue={onCopyAndContinue}
                     copyInProgress={copyInProgress}
                 />
@@ -2373,8 +2482,12 @@ function ChatContent({
                 displayState={displayState}
                 chatId={effectiveChatId}
                 isStreaming={isStreaming}
-                onStopStreaming={stableStopStreaming}
-                onInjectMessage={stableInjectMessage}
+                onStopStreaming={
+                    chat?.activeSubscriptionId ? stableStopStreaming : undefined
+                }
+                onInjectMessage={
+                    chat?.activeSubscriptionId ? stableInjectMessage : undefined
+                }
                 selectedEntityId={selectedEntityIdFromProp}
                 entities={entities}
                 entityIconSize={entityIconSize}

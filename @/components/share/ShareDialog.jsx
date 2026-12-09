@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import UserAvatar from "../../../src/components/UserAvatar";
+import TaskApiTab from "./TaskApiTab";
 import UserPicker from "./UserPicker";
 import {
     shareQueryKey,
@@ -81,6 +82,7 @@ export default function ShareDialog({
         enabled: open,
     });
 
+    const [tab, setTab] = useState("link");
     const [linkEnabled, setLinkEnabled] = useState(false);
     const [linkRole, setLinkRole] = useState("viewer");
     const [recipients, setRecipients] = useState([]);
@@ -231,7 +233,12 @@ export default function ShareDialog({
                         {t("shareDialog.loading")}
                     </div>
                 ) : (
-                    <Tabs defaultValue="link" className="w-full">
+                    <Tabs
+                        dir={direction}
+                        value={tab}
+                        onValueChange={setTab}
+                        className="w-full"
+                    >
                         <TabsList>
                             <TabsTrigger value="link">
                                 <Globe className="me-1 h-4 w-4" />
@@ -244,7 +251,17 @@ export default function ShareDialog({
                                     ? `(${recipients.length})`
                                     : ""}
                             </TabsTrigger>
+                            {entityType === "automation" && (
+                                <TabsTrigger value="api">
+                                    {t("API")}
+                                </TabsTrigger>
+                            )}
                         </TabsList>
+                        {entityType === "automation" && (
+                            <TabsContent value="api">
+                                <TaskApiTab taskId={entityId} />
+                            </TabsContent>
+                        )}
 
                         <TabsContent value="link" className="space-y-4">
                             <label className="flex items-start gap-3 rounded-md border border-gray-200 p-3 dark:border-gray-700">
@@ -458,16 +475,18 @@ export default function ShareDialog({
                         onClick={() => onOpenChange?.(false)}
                         disabled={mutation.isPending}
                     >
-                        {t("Cancel")}
+                        {tab === "api" ? t("Close") : t("Cancel")}
                     </Button>
-                    <Button
-                        onClick={handleSave}
-                        disabled={isLoading || mutation.isPending}
-                    >
-                        {mutation.isPending
-                            ? t("shareDialog.saving")
-                            : t("Save")}
-                    </Button>
+                    {tab !== "api" && (
+                        <Button
+                            onClick={handleSave}
+                            disabled={isLoading || mutation.isPending}
+                        >
+                            {mutation.isPending
+                                ? t("shareDialog.saving")
+                                : t("Save")}
+                        </Button>
+                    )}
                 </DialogFooter>
             </DialogContent>
         </Dialog>

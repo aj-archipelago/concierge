@@ -1,3 +1,4 @@
+import { DEFAULT_CHAT_MODEL } from "../../../../src/utils/constants.js";
 import { getCurrentUser } from "../../utils/auth";
 import {
     colleagueRequest,
@@ -23,7 +24,7 @@ export async function PATCH(request, { params }) {
             const changes = {};
             if (settings.name !== undefined) changes.aiName = entity.name;
             if (settings.model !== undefined)
-                changes.agentModel = entity.model || "cortex-agent-chat";
+                changes.agentModel = entity.model || DEFAULT_CHAT_MODEL;
             if (settings.reasoningEffort !== undefined)
                 changes.reasoningEffort = entity.reasoningEffort;
             if (settings.memoryLearning !== undefined)

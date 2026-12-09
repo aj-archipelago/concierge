@@ -1,7 +1,7 @@
 import Task from "../../../models/task.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
-import { retryTask } from "../../../utils/task-utils.mjs"; // We'll assume this exists
+import { retryTask } from "../../../utils/task-utils.mjs";
 
 export async function POST(request, { params }) {
     params = await params;
@@ -22,7 +22,6 @@ export async function POST(request, { params }) {
             );
         }
 
-        // Retry the task (implement retryTask in your utils)
         const retriedTask = await retryTask(task);
 
         // Convert to plain object and include virtuals
@@ -30,6 +29,9 @@ export async function POST(request, { params }) {
 
         return NextResponse.json(retriedTaskObj);
     } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json(
+            { error: error.message },
+            { status: error.status || 500 },
+        );
     }
 }

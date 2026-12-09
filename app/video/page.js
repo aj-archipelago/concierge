@@ -1,5 +1,6 @@
-import VideoPage from "../../src/components/transcribe/VideoPage";
+import TranscribeExperienceShell from "../../src/components/transcribe/studio/TranscribeExperienceShell";
 
 export default function write() {
-    return <VideoPage></VideoPage>;
+    return <TranscribeExperienceShell />;
 }
+export const dynamic = "force-dynamic";

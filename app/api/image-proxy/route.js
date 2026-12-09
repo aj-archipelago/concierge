@@ -17,6 +17,17 @@ import {
     isSameCoverBlob,
     resolveAppletCoverRefreshTarget,
 } from "../canvas-applets/cover-image";
+import {
+    MAX_SOURCE_IMAGE_BYTES,
+    buildWebpThumbnail,
+    canAcceptResize,
+    getInFlightResize,
+    getStableBlobCacheKey,
+    isResizableImageContentType,
+    parseThumbnailParams,
+    runCoalescedThumbnailResize,
+    serverThumbnailCache,
+} from "../utils/thumbnail-cache";
 
 // Targets come only from saved-image provenance checks, never request parameters.
 function savedImageAuthorization(user, target) {
@@ -131,7 +142,63 @@ export async function GET(req) {
         validateAllowedBlobUrl(resolvedUrl);
 
         const range = req.headers.get("range");
+        const thumbnailParams =
+            !download && !range ? parseThumbnailParams(searchParams) : null;
+        const baseThumbKey = thumbnailParams
+            ? getStableBlobCacheKey(resolvedUrl, thumbnailParams)
+            : null;
+        const scopedThumbKey = baseThumbKey
+            ? generatedCover
+                ? `cover|${baseThumbKey}`
+                : `${user.contextId || user._id || "anon"}|${baseThumbKey}`
+            : null;
+
+        // Fast path: serve resized WebP from server LRU cache or join an in-flight resize.
+        if (scopedThumbKey) {
+            let cached = serverThumbnailCache.get(scopedThumbKey);
+            const pendingResize = !cached
+                ? getInFlightResize(scopedThumbKey)
+                : null;
+            if (cached || pendingResize) {
+                if (generatedCover) {
+                    // Always enforce applet cover access before serving a shared cached cover.
+                    await resolveAppletCoverRefreshTarget(user, resolvedUrl);
+                }
+                if (!cached && pendingResize) {
+                    try {
+                        cached = await pendingResize;
+                    } catch {
+                        cached = null;
+                    }
+                }
+            }
+            if (cached) {
+                const ifNoneMatch = req.headers.get("if-none-match");
+                const thumbHeaders = {
+                    "Content-Type": cached.contentType,
+                    "Access-Control-Allow-Origin": "*",
+                    "Cache-Control": "private, max-age=2592000, immutable",
+                    ETag: cached.etag,
+                    "X-Thumbnail-Cache": "HIT",
+                };
+                if (ifNoneMatch && ifNoneMatch === cached.etag) {
+                    return new Response(null, {
+                        status: 304,
+                        headers: thumbHeaders,
+                    });
+                }
+                return new Response(cached.buffer, {
+                    status: 200,
+                    headers: {
+                        ...thumbHeaders,
+                        "Content-Length": String(cached.buffer.length),
+                    },
+                });
+            }
+        }
+
         const fetchOptions = {
+            signal: req.signal,
             ...(range ? { headers: { Range: range } } : {}),
         };
 
@@ -142,6 +209,7 @@ export async function GET(req) {
         let renewedAppletCover = Boolean(profileTarget);
         // Generated covers belong to their creator, which may differ from the viewer.
         if (response.status === 403) {
+            await response.body?.cancel();
             const coverTarget = await resolveAppletCoverRefreshTarget(
                 user,
                 resolvedUrl,
@@ -212,20 +280,80 @@ export async function GET(req) {
         }
 
         if (!response.ok) {
+            if (!response.bodyUsed) await response.body?.cancel();
             return Response.json(
                 { error: `Failed to fetch image: ${response.status}` },
                 { status: response.status },
             );
         }
 
-        const arrayBuffer = await response.arrayBuffer();
         const contentType = response.headers.get("content-type") || "image/png";
+        const declaredContentLength = parseInt(
+            response.headers.get("content-length") || "",
+            10,
+        );
+        const withinSizeBudget =
+            !Number.isFinite(declaredContentLength) ||
+            declaredContentLength <= MAX_SOURCE_IMAGE_BYTES;
+
+        // Resize & transcode to compact WebP when a thumbnail width was requested,
+        // shedding immediately to direct streaming if the server is busy or the file is huge.
+        if (
+            thumbnailParams &&
+            scopedThumbKey &&
+            response.status === 200 &&
+            isResizableImageContentType(contentType) &&
+            withinSizeBudget &&
+            (canAcceptResize() || getInFlightResize(scopedThumbKey))
+        ) {
+            try {
+                const { shed, thumb } = await runCoalescedThumbnailResize(
+                    scopedThumbKey,
+                    async () => {
+                        const sourceBuffer = Buffer.from(
+                            await response.arrayBuffer(),
+                        );
+                        return buildWebpThumbnail(
+                            sourceBuffer,
+                            thumbnailParams,
+                        );
+                    },
+                );
+                if (!shed && thumb) {
+                    const thumbHeaders = {
+                        "Content-Type": thumb.contentType,
+                        "Access-Control-Allow-Origin": "*",
+                        "Cache-Control": "private, max-age=2592000, immutable",
+                        ETag: thumb.etag,
+                        "Content-Length": String(thumb.buffer.length),
+                        "X-Thumbnail-Cache": "MISS",
+                    };
+                    return new Response(thumb.buffer, {
+                        status: 200,
+                        headers: thumbHeaders,
+                    });
+                }
+            } catch (resizeError) {
+                console.warn(
+                    "[image-proxy] Thumbnail resize failed, shedding:",
+                    resizeError?.message || resizeError,
+                );
+                if (response.bodyUsed) {
+                    return Response.json(
+                        { error: "Failed to process image thumbnail" },
+                        { status: 500 },
+                    );
+                }
+            }
+        }
+
         const responseHeaders = {
             "Content-Type": contentType,
             "Access-Control-Allow-Origin": "*",
             "Cache-Control": renewedAppletCover
                 ? "private, max-age=300"
                 : "public, max-age=2592000, immutable",
+            ...(thumbnailParams ? { "X-Thumbnail-Cache": "SHED" } : {}),
         };
 
         if (download) {
@@ -258,7 +386,9 @@ export async function GET(req) {
         if (acceptRanges) responseHeaders["Accept-Ranges"] = acceptRanges;
 
         // Renewed app covers stay in the viewer's private cache for five minutes.
-        return new Response(arrayBuffer, {
+        // Let backpressure and cancellation reach storage instead of retaining
+        // an entire video/file in the web process before the first byte is sent.
+        return new Response(response.body, {
             status: response.status,
             headers: responseHeaders,
         });

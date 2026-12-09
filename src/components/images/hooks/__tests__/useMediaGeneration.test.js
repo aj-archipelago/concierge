@@ -775,96 +775,104 @@ describe("useMediaGeneration settings snapshot", () => {
         );
     });
 
-    test("queues a selected video with the extend role as an input video", async () => {
-        mockMediaModels = [
-            {
-                modelId: "veo-3.1-generate",
-                preferredUrlFormat: "gcs",
-                mediaDefaults: {
-                    inputImages: [0, 3],
-                    inputVideos: [0, 1],
+    test.each([
+        ["veo-3.1-generate", "extend"],
+        ["replicate-kling-v4.0", "video_reference"],
+    ])(
+        "queues the full video for %s with the %s role",
+        async (modelId, role) => {
+            mockMediaModels = [
+                {
+                    modelId,
+                    preferredUrlFormat: "gcs",
+                    mediaDefaults: {
+                        inputImages: [0, 3],
+                        inputVideos: [0, 1],
+                    },
+                    videoInputModes: [role],
                 },
-                videoInputModes: ["extend"],
-            },
-        ];
-        const runTask = {
-            mutateAsync: jest.fn().mockResolvedValue({ taskId: "task-extend" }),
-        };
-        const createMediaItem = {
-            mutateAsync: jest.fn().mockResolvedValue({}),
-        };
-        const promptRef = { current: { focus: jest.fn() } };
-        const selectedImagesObjects = [
-            {
-                cortexRequestId: "video-reference-1",
-                type: "video",
-                url: "https://display.example/reference.mp4",
-                azureUrl: "https://azure.example/reference.mp4?stale=sas",
-                gcsUrl: "gs://bucket/reference.mp4",
-                blobPath: "media/reference.mp4",
-                hash: "hash-reference-video",
-                tags: ["source"],
-            },
-        ];
+            ];
+            const runTask = {
+                mutateAsync: jest
+                    .fn()
+                    .mockResolvedValue({ taskId: "task-extend" }),
+            };
+            const createMediaItem = {
+                mutateAsync: jest.fn().mockResolvedValue({}),
+            };
+            const promptRef = { current: { focus: jest.fn() } };
+            const selectedImagesObjects = [
+                {
+                    cortexRequestId: "video-reference-1",
+                    type: "video",
+                    url: "https://display.example/reference.mp4",
+                    azureUrl: "https://azure.example/reference.mp4?stale=sas",
+                    gcsUrl: "gs://bucket/reference.mp4",
+                    blobPath: "media/reference.mp4",
+                    hash: "hash-reference-video",
+                    tags: ["source"],
+                },
+            ];
 
-        const view = renderHook(() =>
-            useMediaGeneration({
-                selectedModel: "veo-3.1-generate",
-                outputType: "video",
-                settings: {
-                    models: {
-                        "veo-3.1-generate": {
-                            type: "video",
+            const view = renderHook(() =>
+                useMediaGeneration({
+                    selectedModel: modelId,
+                    outputType: "video",
+                    settings: {
+                        models: {
+                            [modelId]: {
+                                type: "video",
+                            },
                         },
                     },
-                },
-                runTask,
-                createMediaItem,
-                promptRef,
-                setLoading: jest.fn(),
-            }),
-        );
+                    runTask,
+                    createMediaItem,
+                    promptRef,
+                    setLoading: jest.fn(),
+                }),
+            );
 
-        await act(async () => {
-            await view.result.current.handleModifySelected({
-                prompt: "continue this shot",
-                selectedImagesObjects,
-                outputType: "video",
-                selectedModel: "veo-3.1-generate",
-                settings: {
-                    models: {
-                        "veo-3.1-generate": {
-                            type: "video",
+            await act(async () => {
+                await view.result.current.handleModifySelected({
+                    prompt: "continue this shot",
+                    selectedImagesObjects,
+                    outputType: "video",
+                    selectedModel: modelId,
+                    settings: {
+                        models: {
+                            [modelId]: {
+                                type: "video",
+                            },
                         },
                     },
-                },
-                runTask,
-                createMediaItem,
-                promptRef,
-                inputImageRolesById: {
-                    "video-reference-1": "extend",
-                },
+                    runTask,
+                    createMediaItem,
+                    promptRef,
+                    inputImageRolesById: {
+                        "video-reference-1": role,
+                    },
+                });
             });
-        });
 
-        expect(runTask.mutateAsync).toHaveBeenCalledWith(
-            expect.objectContaining({
-                inputVideoUrl: "gs://bucket/reference.mp4",
-                inputVideoBlobPath: "media/reference.mp4",
-                inputVideoHash: "hash-reference-video",
-                inputVideoRole: "extend",
-                inputImageUrl: "",
-                inputTags: ["source"],
-            }),
-        );
-        expect(createMediaItem.mutateAsync).toHaveBeenCalledWith(
-            expect.objectContaining({
-                inputVideoUrl: "https://display.example/reference.mp4",
-                inputVideoRole: "extend",
-                tags: ["source"],
-            }),
-        );
-    });
+            expect(runTask.mutateAsync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    inputVideoUrl: "gs://bucket/reference.mp4",
+                    inputVideoBlobPath: "media/reference.mp4",
+                    inputVideoHash: "hash-reference-video",
+                    inputVideoRole: role,
+                    inputImageUrl: "",
+                    inputTags: ["source"],
+                }),
+            );
+            expect(createMediaItem.mutateAsync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    inputVideoUrl: "https://display.example/reference.mp4",
+                    inputVideoRole: role,
+                    tags: ["source"],
+                }),
+            );
+        },
+    );
 
     test("queues and persists all selected input image references up to model limit", async () => {
         mockMediaModels = [

@@ -62,6 +62,7 @@ function fileMetadataFromMediaItem(item) {
         thumbnailHash: item.thumbnailHash || null,
         _mediaItem: {
             _id: String(item._id),
+            taskId: item.taskId,
             type: item.type,
             status: item.status,
             prompt: item.prompt,
@@ -156,6 +157,7 @@ export async function POST(req) {
                 },
                 {
                     _id: 1,
+                    taskId: 1,
                     blobPath: 1,
                     prompt: 1,
                     type: 1,

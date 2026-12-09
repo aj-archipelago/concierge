@@ -4,6 +4,7 @@ import {
     TRANSCRIBE_MAI_15,
     TRANSCRIBE_GEMINI_35,
     TRANSCRIBE_SCRIBE_V2,
+    TRANSCRIBE_MAI_2,
     TRANSCRIBE_NEURALSPACE,
     TRANSCRIBE_XAI_GEMINI,
     TRANSCRIBE_XAI,
@@ -25,6 +26,11 @@ export function getTranscribeQueryForModelOption(modelOption) {
             return TRANSCRIBE_SCRIBE_V2;
         case "gemini":
             return TRANSCRIBE_GEMINI;
+        case "mai2":
+        case "mai-2":
+        case "maitranscribe2":
+        case "mai-transcribe-2":
+            return TRANSCRIBE_MAI_2;
         case "mai":
         case "mai1.5":
         case "mai-1.5":

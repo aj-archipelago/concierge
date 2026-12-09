@@ -1,3 +1,4 @@
+import { recordRouteFailure } from "../../utils/route-failure.mjs";
 import {
     enrichAssistantTasks,
     VISIBLE_ASSISTANT_TASK_FILTER,
@@ -99,7 +100,12 @@ export async function GET(request) {
             activeTaskCount,
         });
     } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return recordRouteFailure(
+            NextResponse.json({ error: error.message }, { status: 500 }),
+            request,
+            "/api/tasks/live",
+            error,
+        );
     }
 }
 

@@ -887,6 +887,11 @@ function ModelSelector({
                 <option value="Scribe v2">{t("Scribe v2")}</option>
             )}
             {maiTranscribeEnabled && (
+                <option value="MAI-Transcribe-2">
+                    {t("MAI-Transcribe-2")}
+                </option>
+            )}
+            {maiTranscribeEnabled && (
                 <option value="MAI-Transcribe-1.5">
                     {t("MAI-Transcribe-1.5")}
                 </option>

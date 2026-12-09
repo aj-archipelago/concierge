@@ -53,7 +53,8 @@ const projects = process.env.CI
                   "\\.md$": "<rootDir>/__mocks__/fileMock.js",
                   "^config/(.*)$": "<rootDir>/__mocks__/config/$1",
                   "^./config/(.*)$": "<rootDir>/__mocks__/config/$1",
-                  "^../../../config/(.*)$": "<rootDir>/__mocks__/config/$1",
+                  "^../../../config/(?!default/locales/)(.*)$":
+                      "<rootDir>/__mocks__/config/$1",
                   "^../../../../../config/(.*)$":
                       "<rootDir>/__mocks__/config/$1",
                   "^@amplitude/analytics-browser$":
@@ -69,7 +70,7 @@ const projects = process.env.CI
                       "<rootDir>/__mocks__/unist-util-visit.js",
               },
               transformIgnorePatterns: [
-                  "/node_modules/(?!(vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-whitespace|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements)/)",
+                  "/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|domelementtype|entities|dom-serializer|launder|vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-whitespace|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements)/)",
               ],
               modulePathIgnorePatterns,
               testPathIgnorePatterns,
@@ -123,7 +124,8 @@ const projects = process.env.CI
                   "\\.md$": "<rootDir>/__mocks__/fileMock.js",
                   "^config/(.*)$": "<rootDir>/__mocks__/config/$1",
                   "^./config/(.*)$": "<rootDir>/__mocks__/config/$1",
-                  "^../../../config/(.*)$": "<rootDir>/__mocks__/config/$1",
+                  "^../../../config/(?!default/locales/)(.*)$":
+                      "<rootDir>/__mocks__/config/$1",
                   "^../../../../../config/(.*)$":
                       "<rootDir>/__mocks__/config/$1",
                   "^@amplitude/analytics-browser$":
@@ -141,7 +143,7 @@ const projects = process.env.CI
                       "<rootDir>/__mocks__/unist-util-visit.js",
               },
               transformIgnorePatterns: [
-                  "/node_modules/(?!(vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
+                  "/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|domelementtype|entities|dom-serializer|launder|vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
               ],
               modulePathIgnorePatterns,
               testPathIgnorePatterns: [
@@ -191,7 +193,8 @@ const projects = process.env.CI
                   "\\.md$": "<rootDir>/__mocks__/fileMock.js",
                   "^config/(.*)$": "<rootDir>/__mocks__/config/$1",
                   "^./config/(.*)$": "<rootDir>/__mocks__/config/$1",
-                  "^../../../config/(.*)$": "<rootDir>/__mocks__/config/$1",
+                  "^../../../config/(?!default/locales/)(.*)$":
+                      "<rootDir>/__mocks__/config/$1",
                   "^../../../../../config/(.*)$":
                       "<rootDir>/__mocks__/config/$1",
                   "^@amplitude/analytics-browser$":
@@ -207,7 +210,7 @@ const projects = process.env.CI
                       "<rootDir>/__mocks__/unist-util-visit.js",
               },
               transformIgnorePatterns: [
-                  "/node_modules/(?!(vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
+                  "/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|domelementtype|entities|dom-serializer|launder|vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
               ],
               modulePathIgnorePatterns,
               testPathIgnorePatterns,
@@ -224,7 +227,7 @@ export default {
     modulePathIgnorePatterns,
     testPathIgnorePatterns,
     transformIgnorePatterns: [
-        "/node_modules/(?!(vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
+        "/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|domelementtype|entities|dom-serializer|launder|vfile|vfile-.*|unist-.*|unified|bail|is-plain-obj|trough|remark-.*|mdast-util-.*|micromark.*|decode-named-character-reference|character-entities|property-information|hast-util-.*|hast-util-to-jsx-runtime|space-separated-tokens|comma-separated-tokens|rehype-.*|react-markdown|estree-util-.*|hastscript|web-namespaces|zwitch|html-void-elements|devlop|@types)/)",
     ],
     haste: {
         forceNodeFilesystemAPI: true,

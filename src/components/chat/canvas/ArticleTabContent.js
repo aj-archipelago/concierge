@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
+import { useTranslation } from "react-i18next";
 import { useArticleEditor } from "../../../hooks/useArticleEditor";
 import { TabContentLoader } from "./TabContentLoader";
 
@@ -27,6 +28,7 @@ export default function ArticleTabContent({
     isActive,
     onEditorReady,
 }) {
+    const { t } = useTranslation();
     const workspacePath = initialContent?.workspacePath || null;
     const workspaceContentVersion =
         initialContent?.workspaceContentVersion || null;
@@ -37,6 +39,7 @@ export default function ArticleTabContent({
         {
             sharedArticleId: initialContent?.articleId || null,
             readOnly: Boolean(initialContent?.readOnly),
+            newArticle: Boolean(initialContent?.newArticle),
         },
     );
     const { state: articleState } = articleEditor;
@@ -60,6 +63,10 @@ export default function ArticleTabContent({
             type: initialContentType || "article",
             workspacePath,
             fileHash: articleState.fileHash,
+            fileStatus: articleState.fileStatus,
+            ...(articleState.fileStatus === "saved"
+                ? { newArticle: false }
+                : {}),
             blobPath: articleState.blobPath,
             filename: articleState.filename,
             title:
@@ -73,6 +80,7 @@ export default function ArticleTabContent({
         if (
             prev &&
             prev.workspacePath === next.workspacePath &&
+            prev.fileStatus === next.fileStatus &&
             prev.fileHash === next.fileHash &&
             prev.blobPath === next.blobPath &&
             prev.filename === next.filename &&
@@ -86,6 +94,7 @@ export default function ArticleTabContent({
         tabId,
         workspacePath,
         articleState.fileHash,
+        articleState.fileStatus,
         articleState.blobPath,
         articleState.filename,
         articleState.headline,
@@ -154,8 +163,27 @@ export default function ArticleTabContent({
         <div className="h-full" data-tab-id={tabId}>
             <TabContentLoader
                 loading={articleEditor.loading.isLoading}
-                loadingLabel="Loading article..."
+                loadingLabel={t("Loading...")}
+                error={
+                    ["missing", "unavailable"].includes(articleState.fileStatus)
+                        ? t("canvas.articleUnavailable")
+                        : null
+                }
+                onRetry={() =>
+                    onContentChange?.(tabId, {
+                        workspaceContentVersion: Date.now(),
+                    })
+                }
+                retryLabel={t("Retry")}
             >
+                {articleState.fileStatus === "awaiting-write" && (
+                    <p
+                        role="status"
+                        className="px-3 py-1 text-sm text-gray-600 dark:text-gray-300"
+                    >
+                        {t("canvas.awaitingFirstSave")}
+                    </p>
+                )}
                 <Write articleEditor={articleEditor} isActive={isActive} />
             </TabContentLoader>
         </div>

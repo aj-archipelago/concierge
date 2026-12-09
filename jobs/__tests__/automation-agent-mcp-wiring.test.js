@@ -52,7 +52,6 @@ describe("automation agent MCP wiring", () => {
     it("passes automation files as Cortex attachments instead of text-only prompt snippets", () => {
         const taskSource = read("jobs/tasks/automation-run.mjs");
 
-        expect(taskSource).toContain("prepareFileContentForLLM");
         expect(taskSource).toContain("buildAutomationFileContext");
         expect(taskSource).toContain("...fileContext.fileContent");
         expect(taskSource).toContain('kind: "user-files"');

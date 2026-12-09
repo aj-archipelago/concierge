@@ -5,6 +5,7 @@ import { getRedisConnection } from "../app/api/utils/redis.mjs";
 import { getTaskLiveState } from "../app/api/utils/task-liveness.mjs";
 import {
     BACKGROUND_CONCURRENCY,
+    FILE_REVIEW_CONCURRENCY,
     ASSISTANT_CONCURRENCY,
     ASSISTANT_USER_CONCURRENCY,
     ASSISTANT_WORKFLOW_CONCURRENCY,
@@ -67,6 +68,7 @@ export async function processWithBackgroundAdmission(job, token, execute) {
     }
     const waitingKey = "background:runs:waiting";
     const redis = getRedisConnection();
+    const fileReview = job.data.type === "file-review";
     const keys = assistant
         ? [
               "background:assistants:active",
@@ -74,10 +76,15 @@ export async function processWithBackgroundAdmission(job, token, execute) {
               `background:assistants:workflow:${job.data.assistantRootId}`,
               `background:assistants:task:${job.data.taskId}`,
           ]
-        : [
-              "background:runs:active",
-              `background:runs:owner:${job.data.userId}`,
-          ];
+        : fileReview
+          ? [
+                "background:file-reviews:active",
+                `background:file-reviews:owner:${job.data.userId}`,
+            ]
+          : [
+                "background:runs:active",
+                `background:runs:owner:${job.data.userId}`,
+            ];
     const lease = randomUUID();
     const admissionStartedAt = Date.now();
     const acquiredAt = await redis.eval(
@@ -91,7 +98,7 @@ export async function processWithBackgroundAdmission(job, token, execute) {
                   ASSISTANT_USER_CONCURRENCY,
                   ASSISTANT_WORKFLOW_CONCURRENCY,
               ]
-            : [BACKGROUND_CONCURRENCY]),
+            : [fileReview ? FILE_REVIEW_CONCURRENCY : BACKGROUND_CONCURRENCY]),
         BACKGROUND_LEASE_MS,
     );
     if (!acquiredAt) return defer();
@@ -110,11 +117,38 @@ export async function processWithBackgroundAdmission(job, token, execute) {
             release = true;
             return;
         }
+        // Production tasks predate assistantTurn. Mongoose reads a missing
+        // field as the schema default (0), but an equality query for 0 does
+        // not match that document. Keep the first-turn claim compatible and
+        // still exclude a continuation that advanced after this read.
+        const turn = task.assistantTurn ?? 0;
+        const turnFilter = turn === 0 ? { $in: [0, null] } : turn;
         if (String(task.owner) !== String(job.data.userId)) {
             release = true;
             throw new Error(
                 "Background task owner does not match queue record",
             );
+        }
+        if (task.type === "file-review" && job.data.type === task.type) {
+            if ((job.data.reviewGeneration || 0) !== task.reviewGeneration) {
+                release = true;
+                return;
+            }
+            const { processReviewStep } = await import(
+                "./tasks/file-review.mjs"
+            );
+            // Only this read-only workflow can restart a unit after an expired worker lease.
+            // A unit is checkpointed before this job is delayed for its next step.
+            const more = await processReviewStep(task);
+            release = true;
+            if (more) {
+                await job.moveToDelayed(
+                    Date.now() + (task.reviewFailures ? 15000 : 100),
+                    token,
+                );
+                throw new DelayedError();
+            }
+            return;
         }
         if (task.executionStartedAt || task.status === "in_progress") {
             release = true;
@@ -125,9 +159,7 @@ export async function processWithBackgroundAdmission(job, token, execute) {
                 {
                     _id: task._id,
                     status: { $in: ["pending", "in_progress"] },
-                    ...(task.assistantTurn != null
-                        ? { assistantTurn: task.assistantTurn }
-                        : {}),
+                    assistantTurn: turnFilter,
                 },
                 {
                     $set: {
@@ -145,14 +177,13 @@ export async function processWithBackgroundAdmission(job, token, execute) {
                 _id: task._id,
                 status: "pending",
                 executionStartedAt: null,
-                ...(task.assistantTurn != null
-                    ? { assistantTurn: task.assistantTurn }
-                    : {}),
+                assistantTurn: turnFilter,
             },
             {
                 $set: {
                     executionStartedAt: new Date(),
                     dispatchPending: false,
+                    assistantTurn: turn,
                 },
             },
             { new: true },

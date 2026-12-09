@@ -28,6 +28,15 @@ export default function OverviewTab({
 
     return (
         <div className="space-y-4">
+            {form.timeoutBackoffUntil &&
+                new Date(form.timeoutBackoffUntil) > new Date() && (
+                    <p
+                        role="status"
+                        className="text-sm text-amber-800 dark:text-amber-200"
+                    >
+                        {t("automationTimeoutBackoff")}
+                    </p>
+                )}
             {form.watchError && (
                 <p
                     role="alert"
@@ -52,6 +61,26 @@ export default function OverviewTab({
                         onChange={(value) => onFieldChange("entityId", value)}
                         disabled={readOnly}
                     />
+                    <div className="space-y-1.5">
+                        <Label htmlFor="task-output-instructions">
+                            {t("Output format")}
+                        </Label>
+                        <Textarea
+                            id="task-output-instructions"
+                            value={form.outputInstructions || ""}
+                            disabled={readOnly}
+                            maxLength={8000}
+                            placeholder={t(
+                                "For example, return JSON with title and image URLs",
+                            )}
+                            onChange={(e) =>
+                                onFieldChange(
+                                    "outputInstructions",
+                                    e.target.value,
+                                )
+                            }
+                        />
+                    </div>
                     <div className="space-y-1.5">
                         <Label htmlFor="overview-name" className="text-xs">
                             {t("Name")}

@@ -42,6 +42,7 @@ export function normalizeAppletPickerApplet(applet) {
 
     return {
         appletId,
+        canEdit: applet.isOwner === true || applet.shareRole === "editor",
         name: app.name || applet.name || "Untitled Applet",
         slug: app.slug || null,
         listedInStore: app.listedInStore,

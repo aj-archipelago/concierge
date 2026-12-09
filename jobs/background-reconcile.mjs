@@ -14,6 +14,13 @@ export async function reconcileBackgroundTasks(logger) {
         .sort({ createdAt: 1 })
         .limit(100);
     for (const task of pending) {
+        if (task.type === "file-review") {
+            const { enqueueFileReview } = await import(
+                "../app/api/utils/file-review.mjs"
+            );
+            await enqueueFileReview(task);
+            continue;
+        }
         if (task.executionStartedAt) continue;
         if (
             task.type === "build-digest" &&
@@ -51,7 +58,7 @@ export async function reconcileBackgroundTasks(logger) {
     // Old tasks do not carry the outbox marker. Repair only proven orphans,
     // never replay them, and never infer death from a stale Mongo heartbeat.
     const old = await Task.find({
-        type: { $in: ["automation-run", "build-digest"] },
+        type: { $in: ["automation-run", "build-digest", "published-task-run"] },
         status: { $in: ["pending", "in_progress"] },
         dispatchPending: { $ne: true },
         updatedAt: { $lt: new Date(Date.now() - 30 * 60000) },

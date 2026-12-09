@@ -1,8 +1,27 @@
+import { requireConnectorEnabled } from "./connector-configuration.mjs";
 import crypto from "crypto";
-import { validateMcpServerUrl } from "./mcpUrlValidation";
+import { validateMcpServerUrl } from "./mcpUrlValidation.js";
 
 const JSON_HEADERS = { Accept: "application/json" };
 const OAUTH_STATE_PREFIX = "custom_mcp_";
+
+// Administrator-owned registrations for servers without dynamic registration.
+// Keys are exact MCP resource URLs; secrets never enter browser configuration.
+export async function getRegisteredMcpOAuthClient(resourceUrl) {
+    const { registrations: entries } = await requireConnectorEnabled("custom");
+    const entry = entries[resourceUrl];
+    if (!entry) return null;
+    if (
+        !entry.clientId ||
+        !entry.authorizationEndpoint ||
+        !entry.tokenEndpoint ||
+        !entry.issuer
+    )
+        throw new Error("Registered MCP OAuth configuration is incomplete");
+    for (const key of ["authorizationEndpoint", "tokenEndpoint", "issuer"])
+        validateFetchUrl(entry[key], `Registered OAuth ${key}`);
+    return { ...entry, resourceUrl };
+}
 
 function unique(values) {
     return [...new Set(values.filter(Boolean))];
@@ -248,8 +267,22 @@ export async function exchangeMcpOAuthCode({ pending, code }) {
         "OAuth token endpoint",
     );
 
+    const registered = pending.registeredResourceUrl
+        ? await getRegisteredMcpOAuthClient(pending.registeredResourceUrl)
+        : null;
+    if (
+        pending.registeredResourceUrl &&
+        (!registered ||
+            registered.clientId !== pending.clientId ||
+            registered.tokenEndpoint !== tokenEndpoint)
+    )
+        throw new Error(
+            "Registered MCP OAuth configuration changed; reconnect",
+        );
     const response = await fetch(tokenEndpoint, {
         method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
         headers: {
             "Content-Type": "application/x-www-form-urlencoded",
             Accept: "application/json",
@@ -261,6 +294,9 @@ export async function exchangeMcpOAuthCode({ pending, code }) {
             client_id: pending.clientId,
             code_verifier: pending.codeVerifier,
             resource: pending.resourceUrl,
+            ...(registered?.clientSecret
+                ? { client_secret: registered.clientSecret }
+                : {}),
         }).toString(),
     });
 

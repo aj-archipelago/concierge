@@ -21,6 +21,7 @@ const fields = [
     "schedule",
     "timezone",
     "producesHtml",
+    "outputInstructions",
     "inputs",
 ];
 const pick = (args, keys) =>
@@ -51,6 +52,47 @@ export async function executeColleagueTool({
     binding,
 }) {
     return withAgentToolUser(user, async () => {
+        // Scheduled tasks create fresh roots. Background work must delegate
+        // through the bounded handoff system rather than escape its root budget.
+        if (
+            binding?.taskId &&
+            !binding.anchor &&
+            (["createautomation", "runautomation"].includes(tool) ||
+                (tool === "updateautomation" &&
+                    (args.enabled === true || args.schedule !== undefined)))
+        )
+            return Response.json(
+                {
+                    error: "Background work cannot create, start, enable, or reschedule a separate task. Use MessageAssistants for bounded delegation, or ask the user to set up the schedule in chat or Tasks. Existing schedules keep running; you can still pause a task.",
+                },
+                { status: 409 },
+            );
+        if (["loadskill", "createskill", "editskill"].includes(tool)) {
+            const { executeSkillTool } = await import("./agent-skills.js");
+            return executeSkillTool({ user, entity, tool, args, binding });
+        }
+        if (tool === "createassistant") {
+            const { createAssistant } = await import(
+                "./assistant-creation.mjs"
+            );
+            return Response.json(
+                await createAssistant(user, args, { entity, binding }),
+            );
+        }
+        if (tool === "manageassistantmaterials") {
+            const { executeAssistantMaterials } = await import(
+                "./assistant-materials.mjs"
+            );
+            return Response.json(
+                await executeAssistantMaterials({ user, entity, args }),
+            );
+        }
+        if (tool === "reviewfiles") {
+            const { executeFileReview } = await import("./file-review.mjs");
+            return Response.json(
+                await executeFileReview({ user, entity, binding, args }),
+            );
+        }
         if (tool === "media") {
             const { executeMediaTool } = await import("./agent-media.js");
             return Response.json(
@@ -181,6 +223,7 @@ export async function executeColleagueTool({
                 "model",
                 "reasoningEffort",
                 "memoryLearning",
+                "autoDelegate",
             ]);
             if (!Object.keys(settings).length)
                 return Response.json(
@@ -202,9 +245,59 @@ export async function executeColleagueTool({
                 entityId: entity.id,
             });
         }
+        if (tool === "manageassistantconnections") {
+            if (binding?.taskId && !binding.anchor)
+                return Response.json(
+                    { error: "Manage Assistant connections from chat" },
+                    { status: 403 },
+                );
+            if (!["list", "set"].includes(args.action))
+                return Response.json(
+                    { error: "Invalid connection action" },
+                    { status: 400 },
+                );
+            const { manageAssistantTaskConnections } = await import(
+                "./assistant-task-connections.js"
+            );
+            return Response.json(
+                await manageAssistantTaskConnections(
+                    user,
+                    args.assistantId || entity.id,
+                    args.action === "list" ? "GET" : "PUT",
+                    args.connectorKeys,
+                ),
+            );
+        }
+        if (tool === "managetaskapi") {
+            if (binding?.taskId && !binding.anchor)
+                return Response.json(
+                    { error: "Manage Task endpoints from chat" },
+                    { status: 403 },
+                );
+            const method = { list: "GET", publish: "PUT", unpublish: "DELETE" }[
+                args.action
+            ];
+            if (
+                !["GET", "PUT", "DELETE"].includes(method) ||
+                typeof args.idOrSlug !== "string"
+            )
+                return Response.json(
+                    { error: "Invalid endpoint action or Task" },
+                    { status: 400 },
+                );
+            const { manageTaskPublication } = await import(
+                "./task-publication.js"
+            );
+            return Response.json(
+                await manageTaskPublication(user, args.idOrSlug, method, args),
+            );
+        }
         if (tool === "createautomation") {
             return automations.POST(
-                requestFor({ ...pick(args, fields), entityId: entity.id }),
+                requestFor({
+                    ...pick(args, fields),
+                    entityId: args.assistantId || entity.id,
+                }),
             );
         }
         if (

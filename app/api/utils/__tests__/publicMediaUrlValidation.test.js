@@ -16,7 +16,10 @@ const { EventEmitter } = require("node:events");
 const { lookup } = require("node:dns/promises");
 const { request: httpRequest } = require("node:http");
 const { request: httpsRequest } = require("node:https");
-const { validatePublicMediaUrl } = require("../publicMediaUrlValidation.js");
+const {
+    validatePublicMediaUrl,
+    probePublicMediaUrl,
+} = require("../publicMediaUrlValidation.js");
 
 function mockRequestSequence(requestMock, responses) {
     requestMock.mockImplementation((options, callback) => {
@@ -192,6 +195,24 @@ describe("validatePublicMediaUrl", () => {
         expect(httpRequest).not.toHaveBeenCalled();
     });
 
+    test("redirect probes honor Node's all-address DNS callback contract for saved media URLs", async () => {
+        mockRequestSequence(httpsRequest, [{ statusCode: 206 }]);
+        const url = "https://storage.example/media/video.mp4?sig=signed-test";
+        await expect(
+            validatePublicMediaUrl(url, { validateRedirects: true }),
+        ).resolves.toMatchObject({ ok: true, url });
+        const options = httpsRequest.mock.calls[0][0];
+        const callback = jest.fn();
+        options.lookup("storage.example", { all: true }, callback);
+        expect(callback).toHaveBeenCalledWith(null, [
+            { address: "93.184.216.34", family: 4 },
+        ]);
+        callback.mockClear();
+        options.lookup("storage.example", {}, callback);
+        expect(callback).toHaveBeenCalledWith(null, "93.184.216.34", 4);
+        expect(options.path).toBe("/media/video.mp4?sig=signed-test");
+    });
+
     test("rejects redirect validation network failures", async () => {
         mockRequestSequence(httpsRequest, [
             { error: new Error("connection failed") },
@@ -202,5 +223,215 @@ describe("validatePublicMediaUrl", () => {
                 validateRedirects: true,
             }),
         ).resolves.toMatchObject({ ok: false });
+    });
+
+    test("probes a short link with a one-byte GET and preserves its signed query", async () => {
+        const target =
+            "https://storage.googleapis.com/bucket/video.mp4?X-Goog-Credential=a%2Fb&X-Goog-Signature=abc%2B123&x=1&x=2";
+        mockRequestSequence(httpsRequest, [
+            { statusCode: 301, headers: { location: target } },
+            { statusCode: 206, headers: { "content-type": "video/mp4" } },
+        ]);
+        await expect(
+            probePublicMediaUrl("https://short.example/example"),
+        ).resolves.toEqual({ ok: true, url: target, contentType: "video/mp4" });
+        const options = httpsRequest.mock.calls[1][0];
+        expect(options.path).toBe(
+            new URL(target).pathname + new URL(target).search,
+        );
+        expect(options.headers.Range).toBe("bytes=0-0");
+        const callback = jest.fn();
+        options.lookup("ignored.example", { all: true }, callback);
+        expect(callback).toHaveBeenCalledWith(null, [
+            { address: "93.184.216.34", family: 4 },
+        ]);
+    });
+
+    test.each([
+        "http://public.example/video.mp4",
+        "https://127.0.0.1/a",
+        "https://[::1]/a",
+        "https://user:secret@cdn.example/a.mp4",
+        "https://cdn.example:8443/a.mp4",
+    ])("rejects unsafe redirect %s before connecting", async (location) => {
+        mockRequestSequence(httpsRequest, [
+            { statusCode: 302, headers: { location } },
+        ]);
+        expect(
+            (await probePublicMediaUrl("https://short.example/example")).ok,
+        ).toBe(false);
+        expect(httpsRequest).toHaveBeenCalledTimes(1);
+    });
+
+    test("rejects a redirect whose DNS resolves to a private address", async () => {
+        lookup
+            .mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }])
+            .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+        mockRequestSequence(httpsRequest, [
+            {
+                statusCode: 302,
+                headers: { location: "https://metadata.example/a" },
+            },
+        ]);
+        expect(
+            (await probePublicMediaUrl("https://short.example/example")).ok,
+        ).toBe(false);
+        expect(httpsRequest).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+        [403, "video/mp4"],
+        [200, "text/html"],
+        [204, "video/mp4"],
+        [304, "video/mp4"],
+    ])(
+        "rejects unavailable or non-media response %s %s",
+        async (statusCode, type) => {
+            mockRequestSequence(httpsRequest, [
+                { statusCode, headers: { "content-type": type } },
+            ]);
+            expect(
+                (await probePublicMediaUrl("https://cdn.example/a.mp4")).ok,
+            ).toBe(false);
+        },
+    );
+
+    test.each(["audio/mpeg", "application/octet-stream"])(
+        "accepts media type %s",
+        async (type) => {
+            mockRequestSequence(httpsRequest, [
+                { statusCode: 200, headers: { "content-type": type } },
+            ]);
+            expect(
+                (await probePublicMediaUrl("https://cdn.example/a.mp3")).ok,
+            ).toBe(true);
+        },
+    );
+
+    test("bounds redirect loops", async () => {
+        mockRequestSequence(
+            httpsRequest,
+            Array.from({ length: 8 }, () => ({
+                statusCode: 302,
+                headers: { location: "/loop" },
+            })),
+        );
+        expect(
+            (await probePublicMediaUrl("https://short.example/loop")).ok,
+        ).toBe(false);
+        expect(httpsRequest).toHaveBeenCalledTimes(6);
+    });
+
+    test("overall deadline aborts a server that never returns headers", async () => {
+        jest.useFakeTimers();
+        let aborted = false;
+        httpsRequest.mockImplementation((options) => {
+            const req = new EventEmitter();
+            req.end = jest.fn();
+            req.setTimeout = jest.fn();
+            options.signal.addEventListener("abort", () => {
+                aborted = true;
+                req.emit("error", new Error("aborted"));
+            });
+            return req;
+        });
+        const result = probePublicMediaUrl("https://cdn.example/a.mp4");
+        await jest.advanceTimersByTimeAsync(15000);
+        expect((await result).ok).toBe(false);
+        expect(aborted).toBe(true);
+    });
+});
+
+describe("bounded file downloads", () => {
+    const { fetchPublicFileBytes } = require("../publicMediaUrlValidation.js");
+    beforeEach(() => {
+        jest.clearAllMocks();
+        lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    });
+    function stream({
+        statusCode = 200,
+        headers = {},
+        chunks = [Buffer.from("abc")],
+    } = {}) {
+        httpsRequest.mockImplementation((options, callback) => {
+            const req = new EventEmitter();
+            req.end = () => {
+                const res = new EventEmitter();
+                res.statusCode = statusCode;
+                res.headers = headers;
+                res.destroy = jest.fn();
+                callback(res);
+                for (const chunk of chunks) res.emit("data", chunk);
+                res.emit("end");
+            };
+            return req;
+        });
+    }
+    test("pins the validated DNS address without forwarding any authorization", async () => {
+        stream();
+        expect(await fetchPublicFileBytes("https://example.com/file")).toEqual(
+            Buffer.from("abc"),
+        );
+        const options = httpsRequest.mock.calls[0][0];
+        const callback = jest.fn();
+        options.lookup("example.com", {}, callback);
+        expect(callback).toHaveBeenCalledWith(null, "93.184.216.34", 4);
+        expect(options.headers).toEqual({
+            "User-Agent": "Concierge/4.1 (Google Drive file transfer)",
+        });
+        expect(options.signal).toBeDefined();
+    });
+    test("requires exact byte ranges and keeps signed queries opaque", async () => {
+        const url = "https://example.com/a.mp4?sig=a%2Fb%2B";
+        const options = { range: { start: 2, end: 5, size: 10 }, maxBytes: 3 };
+        const headers = { "content-range": "bytes 2-4/10" };
+        stream({ statusCode: 206, headers });
+        expect(await fetchPublicFileBytes(url, options)).toEqual(
+            Buffer.from("abc"),
+        );
+        const request = httpsRequest.mock.calls[0][0];
+        expect(request.path).toBe("/a.mp4?sig=a%2Fb%2B");
+        expect(request.headers.Range).toBe("bytes=2-4");
+        for (const response of [
+            { statusCode: 200 },
+            { statusCode: 206, headers: { "content-range": "bytes 0-2/10" } },
+            { statusCode: 206, headers, chunks: [Buffer.from("ab")] },
+        ]) {
+            stream(response);
+            await expect(fetchPublicFileBytes(url, options)).rejects.toThrow(
+                "file_range_unavailable",
+            );
+        }
+    });
+    test("refuses private addresses, HTTP, userinfo and every redirect", async () => {
+        for (const url of [
+            "https://127.0.0.1/file",
+            "https://169.254.169.254/metadata",
+            "https://[::1]/file",
+            "http://example.com/file",
+            "https://user:secret@example.com/file",
+        ])
+            await expect(fetchPublicFileBytes(url)).rejects.toThrow(
+                "file_source_invalid",
+            );
+        expect(httpsRequest).not.toHaveBeenCalled();
+        stream({
+            statusCode: 302,
+            headers: { location: "https://127.0.0.1/private" },
+        });
+        await expect(
+            fetchPublicFileBytes("https://example.com/file"),
+        ).rejects.toThrow("file_source_unavailable");
+        expect(httpsRequest).toHaveBeenCalledTimes(1);
+    });
+    test("caps advertised and streamed bodies even without Content-Length", async () => {
+        stream({ headers: { "content-length": "9" } });
+        await expect(
+            fetchPublicFileBytes("https://example.com/file", { maxBytes: 2 }),
+        ).rejects.toThrow("file_source_too_large");
+        stream({ chunks: [Buffer.from("ab"), Buffer.from("cd")] });
+        await expect(
+            fetchPublicFileBytes("https://example.com/file", { maxBytes: 3 }),
+        ).rejects.toThrow("file_source_too_large");
     });
 });

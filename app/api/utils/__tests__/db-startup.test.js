@@ -6,6 +6,11 @@ import {
     withCosmosStartupRetry,
 } from "../../../../src/db.mjs";
 
+jest.mock("mongoose", () => ({
+    connect: jest.fn(),
+    connection: { readyState: 0 },
+}));
+
 describe("database startup helpers", () => {
     let warnSpy;
 
@@ -84,4 +89,36 @@ describe("database startup helpers", () => {
         expect(operation).toHaveBeenCalledTimes(2);
         expect(sleepFn).toHaveBeenCalledTimes(1);
     });
+});
+
+it("shares an opening pool, retries after failure, and reconnects after a disconnect", async () => {
+    const mongoose = require("mongoose");
+    const { connectToDatabase } = require("../../../../src/db.mjs");
+    const connect = mongoose.connect;
+    try {
+        let rejectAttempt;
+        connect.mockImplementationOnce(
+            () =>
+                new Promise((_, reject) => {
+                    rejectAttempt = reject;
+                }),
+        );
+        const attempts = [connectToDatabase(), connectToDatabase()];
+        expect(connect).toHaveBeenCalledTimes(1);
+        rejectAttempt(new Error("startup failed"));
+        await Promise.all(
+            attempts.map((p) => expect(p).rejects.toThrow("startup failed")),
+        );
+        connect.mockResolvedValue(mongoose);
+        await connectToDatabase();
+        mongoose.connection.readyState = 1;
+        await connectToDatabase();
+        expect(connect).toHaveBeenCalledTimes(2);
+        mongoose.connection.readyState = 0;
+        await connectToDatabase();
+        expect(connect).toHaveBeenCalledTimes(3);
+    } finally {
+        mongoose.connection.readyState = 0;
+        connect.mockReset();
+    }
 });

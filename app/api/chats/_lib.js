@@ -601,6 +601,7 @@ export async function getChatById(chatId, { limit, before } = {}) {
             titleSetByUser: 1,
             selectedEntityId: 1,
             assistantQuestionId: 1,
+            discussionAppletId: 1,
             userId: 1,
             createdAt: 1,
         },
@@ -659,6 +660,9 @@ export async function getChatById(chatId, { limit, before } = {}) {
         title,
         createdAt: chat.createdAt,
         messages: sanitizedMessages,
+        ...(isOwner && chat.discussionAppletId
+            ? { discussionAppletId: String(chat.discussionAppletId) }
+            : {}),
         isPublic,
         isShared,
         shareRole,

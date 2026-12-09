@@ -108,6 +108,24 @@ export function normalizeNotificationForInbox(notification) {
 export function normalizeTaskForInbox(task) {
     const plain = typeof task?.toObject === "function" ? task.toObject() : task;
 
+    if (plain?.type === "file-review") {
+        const completedSections = Array.isArray(plain.data?.notes)
+            ? plain.data.notes.length
+            : 0;
+        const totalSections = Array.isArray(plain.data?.units)
+            ? plain.data.units.length
+            : null;
+        const { data: _rawData, ...rest } = plain;
+        return {
+            ...rest,
+            fileReviewProgress: {
+                completedSections,
+                totalSections,
+            },
+            inboxKind: "task",
+        };
+    }
+
     return {
         ...plain,
         inboxKind: "task",

@@ -10,23 +10,26 @@ import ChatTeamActivity from "../teams/ChatTeamActivity";
 import Canvas from "./Canvas";
 import MobileTabBar from "./MobileTabBar";
 import {
-    useUpdateActiveChat,
-    useGetActiveChat,
     useGetChatById,
     useSetActiveChatId,
     useAddChat,
     useUpdateChat,
 } from "../../../app/queries/chats";
-import { useContext, useState, useEffect, useRef, useMemo, useId } from "react";
+import { useWindowPinnedChat } from "../../hooks/useWindowPinnedChat";
+import { writeWindowPinnedChatId } from "../../utils/windowChatBinding";
+import {
+    useContext,
+    useState,
+    useEffect,
+    useRef,
+    useMemo,
+    useId,
+    useCallback,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSelector, useDispatch } from "react-redux";
 import { CurrentUserContext, AuthContext } from "../../App";
-import {
-    useParams,
-    usePathname,
-    useRouter,
-    useSearchParams,
-} from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { usePageContext } from "../../contexts/PageContextProvider";
 import {
     CHAT_CONTEXTUAL_TOOLS,
@@ -41,6 +44,7 @@ import axios from "../../../app/utils/axios-client";
 import {
     setCanvasVisibility,
     openCanvas,
+    openCanvasForChat,
     closeCanvas,
     restoreCanvasState,
     setActiveCanvasChat,
@@ -71,7 +75,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import ChatTopMenu from "./ChatTopMenu";
-import { getTextProxyUrl } from "@/src/utils/proxyUrl";
+import useChatAppletCanvas from "../../hooks/useChatAppletCanvas";
+import { TabContentLoader } from "./canvas/TabContentLoader";
 import ShareButton from "@/components/share/ShareButton";
 import { resolveStableChatOwnerState } from "./chatShareVisibility";
 
@@ -107,28 +112,36 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
     const { direction } = useContext(LanguageContext);
     const params = useParams();
     const router = useRouter();
-    const pathname = usePathname();
-    const searchParams = useSearchParams();
     const routeChatId = chatIdOverride || params?.id;
     const urlChatId = routeChatId;
-    const updateActiveChat = useUpdateActiveChat();
     const updateChatHook = useUpdateChat();
     const setActiveChatId = useSetActiveChatId();
     const addChat = useAddChat();
-    const { data: activeChat } = useGetActiveChat({
-        pollOnLoading: !urlChatId,
-        notifyOnChangeProps: ["data"],
-    });
+    const { data: activeChat, chatId: pinnedActiveChatId } =
+        useWindowPinnedChat({
+            enabled: !urlChatId,
+            pollOnLoading: !urlChatId,
+            notifyOnChangeProps: ["data"],
+        });
     const { data: urlChat, error: urlChatError } = useGetChatById(urlChatId, {
         notifyOnChangeProps: ["data", "error"],
     });
     const queryClient = useQueryClient();
 
     // Memoize chat determination to avoid recalculation on every render.
-    // Keep a ref to the last non-null value so transient query gaps never
-    // pass null to ChatContent, which would unmount the input and flash.
+    // Keep a ref to the last non-null value for the *same* chat so transient
+    // query gaps never pass null to ChatContent (unmounting the composer),
+    // while never leaking a previous chat's messages into a different chat.
     const lastChatRef = useRef(null);
     const confirmedOwnerChatIdRef = useRef(null);
+    const expectedChatId =
+        viewingChat?.readOnly && viewingChat?._id
+            ? String(viewingChat._id)
+            : urlChatId
+              ? String(urlChatId)
+              : pinnedActiveChatId
+                ? String(pinnedActiveChatId)
+                : null;
     const rawChat = useMemo(
         () => getChatToUse(urlChatId, urlChat, viewingChat, activeChat),
         [urlChatId, urlChat, viewingChat, activeChat],
@@ -136,8 +149,30 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
     if (rawChat) {
         lastChatRef.current = rawChat;
     }
-    const chat = rawChat ?? lastChatRef.current;
-    const activeChatId = useMemo(() => chat?._id, [chat?._id]);
+    const safeLastChat =
+        lastChatRef.current &&
+        (!expectedChatId ||
+            String(lastChatRef.current?._id || "") === expectedChatId)
+            ? lastChatRef.current
+            : null;
+    const chat = rawChat ?? safeLastChat;
+    const activeChatId = useMemo(
+        () =>
+            viewingChat?.readOnly && viewingChat?._id
+                ? String(viewingChat._id)
+                : urlChatId
+                  ? String(urlChatId)
+                  : chat?._id
+                    ? String(chat._id)
+                    : pinnedActiveChatId || undefined,
+        [
+            viewingChat?.readOnly,
+            viewingChat?._id,
+            urlChatId,
+            chat?._id,
+            pinnedActiveChatId,
+        ],
+    );
     // Force a fresh ChatContent instance when the user truly switches chats.
     const chatContentInstanceKey = useMemo(() => {
         if (
@@ -172,6 +207,23 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
     const { mcpServers: connectedMcpServers } = useMcpServers();
     const slackBotConnected = !!connectedMcpServers?.slack?.hasBotToken;
     const dispatch = useDispatch();
+    const previewTeamFile = useCallback(
+        (file, chatId) => {
+            dispatch(
+                openCanvasForChat({
+                    chatId: String(chatId),
+                    canvas: {
+                        type: "html",
+                        title: file.name,
+                        filename: file.name,
+                        url: file.url,
+                        canvasChrome: "hidden",
+                    },
+                }),
+            );
+        },
+        [dispatch],
+    );
 
     useEffect(() => {
         if (!urlChatId || !urlChatError) return;
@@ -227,11 +279,10 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
     // Track the last URL chat ID we've updated to prevent duplicate calls
     const lastUpdatedUrlChatId = useRef(null);
 
-    // Update active chat ID asynchronously in the background after reading from URL
-    // This is non-blocking and only used for ChatBox fallback purposes
+    // Record this URL chat as the current browser tab's pinned chat and update
+    // the server-side default once per navigation for brand-new tabs.
     useEffect(() => {
-        // Skip if no URL chat ID or already updated this ID
-        if (!urlChatId || urlChatId === lastUpdatedUrlChatId.current) {
+        if (!urlChatId) {
             return;
         }
 
@@ -240,23 +291,36 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
             return;
         }
 
-        // Skip if already matches active chat (no update needed)
-        if (urlChatId === activeChat?._id) {
-            lastUpdatedUrlChatId.current = urlChatId;
+        const normalizedUrlChatId = String(urlChatId);
+        if (String(urlChat._id || "") !== normalizedUrlChatId) {
+            return;
+        }
+        writeWindowPinnedChatId(normalizedUrlChatId);
+
+        if (normalizedUrlChatId === lastUpdatedUrlChatId.current) {
+            return;
+        }
+
+        // Skip if our tab's cache already reflects this active chat
+        const cachedActiveChatId = queryClient.getQueryData([
+            "userChatInfo",
+        ])?.activeChatId;
+        if (String(cachedActiveChatId || "") === normalizedUrlChatId) {
+            lastUpdatedUrlChatId.current = normalizedUrlChatId;
             return;
         }
 
         // Update active chat ID asynchronously in the background (non-blocking)
-        // This is only for ChatBox fallback, not for navigation
-        lastUpdatedUrlChatId.current = urlChatId;
-        setActiveChatId.mutate(urlChatId, {
+        // for fresh tabs without hijacking already-open windows.
+        lastUpdatedUrlChatId.current = normalizedUrlChatId;
+        setActiveChatId.mutate(normalizedUrlChatId, {
             onError: (error) => {
                 console.error("Error updating active chat ID:", error);
                 // Reset on error so we can retry
                 lastUpdatedUrlChatId.current = null;
             },
         });
-    }, [urlChatId, activeChat?._id, viewingChat, urlChat, setActiveChatId]);
+    }, [urlChatId, viewingChat, urlChat, setActiveChatId, queryClient]);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
     const [showSharedByDialog, setShowSharedByDialog] = useState(false);
     const [entityMenuOpen, setEntityMenuOpen] = useState(false);
@@ -384,100 +448,13 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
         });
     }, [canvasByChatId, debouncedUpdateUserState]);
 
-    // Deep link from Manage Apps (v2 canvas applets): ?openCanvasApplet=<mongo id>
-    useEffect(() => {
-        const param = searchParams.get("openCanvasApplet")?.trim();
-        if (!param || !/^[a-f\d]{24}$/i.test(param)) return;
-
-        const stripOpenAppletParam = () => {
-            const next = new URLSearchParams(searchParams.toString());
-            next.delete("openCanvasApplet");
-            const q = next.toString();
-            router.replace(q ? `${pathname}?${q}` : pathname, {
-                scroll: false,
-            });
-        };
-
-        if (readOnly || chat?.readOnly) {
-            stripOpenAppletParam();
-            return;
-        }
-
-        let cancelled = false;
-        (async () => {
-            try {
-                const res = await fetch(`/api/canvas-applets/${param}`);
-                if (cancelled || !res.ok) {
-                    if (!cancelled) stripOpenAppletParam();
-                    return;
-                }
-                const applet = await res.json();
-                if (cancelled) return;
-                const versions = applet.htmlVersions;
-                let htmlContent = "";
-                let appletActiveVersionIndex = null;
-                let appletActiveVersionNumber = null;
-                let appletIsViewingDraft = true;
-
-                if (applet.filePath) {
-                    const htmlRes = await fetch(
-                        getTextProxyUrl(applet.filePath),
-                        { cache: "no-store" },
-                    );
-                    if (cancelled || !htmlRes.ok) {
-                        if (!cancelled) stripOpenAppletParam();
-                        return;
-                    }
-                    htmlContent = await htmlRes.text();
-                } else {
-                    htmlContent =
-                        Array.isArray(versions) && versions.length > 0
-                            ? versions[versions.length - 1].content
-                            : applet.html || "";
-                    if (Array.isArray(versions) && versions.length > 0) {
-                        appletActiveVersionIndex = versions.length - 1;
-                        appletActiveVersionNumber = versions.length;
-                        appletIsViewingDraft = false;
-                    }
-                }
-
-                if (!htmlContent) {
-                    stripOpenAppletParam();
-                    return;
-                }
-                const baseTitle = applet.name || t("Applet") || "Applet";
-                const filename = /\.html$/i.test(baseTitle)
-                    ? baseTitle
-                    : `${baseTitle.replace(/\.html$/i, "")}.html`;
-
-                if (cancelled) return;
-                dispatch(
-                    openCanvas({
-                        type: "html",
-                        title: baseTitle,
-                        filename,
-                        url: applet.filePath || undefined,
-                        htmlContent,
-                        appletId: String(applet._id),
-                        workspacePath: applet.workspacePath || null,
-                        fileHash: applet.fileHash || null,
-                        blobPath: applet.fileBlobPath || null,
-                        appletActiveVersionIndex,
-                        appletActiveVersionNumber,
-                        appletIsViewingDraft,
-                    }),
-                );
-                stripOpenAppletParam();
-            } catch (e) {
-                console.error("[Chat] openCanvasApplet deep link failed:", e);
-                stripOpenAppletParam();
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [searchParams, pathname, router, dispatch, readOnly, chat?.readOnly, t]);
+    const appletCanvas = useChatAppletCanvas({
+        activeChatId,
+        urlChatId,
+        ready: Boolean(userState),
+        readOnly,
+        discussionAppletId: chat?.discussionAppletId,
+    });
 
     // Mobile detection
     const [isMobile, setIsMobile] = useState(false);
@@ -526,7 +503,7 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
         const newEntityId = value === defaultAiName ? "" : value;
         setSelectedEntityId(newEntityId);
         if (activeChatId) {
-            updateActiveChat.mutate({
+            updateChatHook.mutate({
                 chatId: activeChatId,
                 selectedEntityId: newEntityId,
             });
@@ -572,7 +549,7 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
     const handleDelete = async () => {
         try {
             if (activeChatId) {
-                updateActiveChat.mutate({
+                updateChatHook.mutate({
                     chatId: activeChatId,
                     messages: [],
                     title: "",
@@ -692,6 +669,7 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
                             className="absolute start-0 top-full z-50 mt-2 max-h-72 w-56 sm:w-64 max-w-[calc(100vw-6rem)] overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 text-gray-950 shadow-lg dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
                         >
                             <AssistantPicker
+                                accountId={user?._id || user?.contextId}
                                 onSelect={(assistant) => {
                                     setEntityMenuOpen(false);
                                     handleEntityChange(assistant.id);
@@ -901,97 +879,122 @@ function Chat({ viewingChat = null, chatIdOverride = null, instantOnly }) {
                 <AppHeaderPortal>{chatHeader}</AppHeaderPortal>
                 <ChatTeamActivity
                     chatId={chat?._id || urlChatId}
-                    enabled={!!isChatOwner && !readOnly && !publicChatOwner}
+                    onPreview={previewTeamFile}
+                    enabled={
+                        !!isChatOwner &&
+                        !readOnly &&
+                        !publicChatOwner &&
+                        (!urlChatId || String(chat?._id) === String(urlChatId))
+                    }
                 />
                 {/* Mobile: Full-screen overlay, Desktop: Side-by-side */}
-                {isMobile ? (
-                    <div
-                        className="grow overflow-hidden flex flex-col relative"
-                        onTouchStart={onTouchStart}
-                        onTouchMove={onTouchMove}
-                        onTouchEnd={onTouchEnd}
-                    >
-                        {canvasContent && (
-                            <div className="mb-4">
-                                <MobileTabBar
-                                    canvasVisible={canvasVisible}
-                                    canvasContent={canvasContent}
-                                />
-                            </div>
-                        )}
-                        {/* Always render both components but hide/show with CSS to keep them mounted */}
-                        {canvasContent && (
+                <TabContentLoader
+                    loading={appletCanvas.isOpening}
+                    error={appletCanvas.error}
+                    onRetry={appletCanvas.retry}
+                    loadingLabel={t("Opening applet...")}
+                    retryLabel={t("Retry")}
+                >
+                    {isMobile ? (
+                        <div
+                            className="grow overflow-hidden flex flex-col relative"
+                            onTouchStart={onTouchStart}
+                            onTouchMove={onTouchMove}
+                            onTouchEnd={onTouchEnd}
+                        >
+                            {canvasContent && (
+                                <div className="mb-4">
+                                    <MobileTabBar
+                                        canvasVisible={canvasVisible}
+                                        canvasContent={canvasContent}
+                                    />
+                                </div>
+                            )}
+                            {/* Always render both components but hide/show with CSS to keep them mounted */}
+                            {canvasContent && (
+                                <div
+                                    className={`flex-1 overflow-hidden relative ${
+                                        canvasVisible ? "" : "hidden"
+                                    }`}
+                                >
+                                    <Canvas
+                                        chatId={activeChatId}
+                                        selectedEntityId={
+                                            effectiveSelectedEntityId
+                                        }
+                                    />
+                                </div>
+                            )}
                             <div
+                                data-testid="main-chat-content"
                                 className={`flex-1 overflow-hidden relative ${
-                                    canvasVisible ? "" : "hidden"
+                                    canvasContent && canvasVisible
+                                        ? "hidden"
+                                        : ""
                                 }`}
                             >
-                                <Canvas
+                                <ChatContent
+                                    key={chatContentInstanceKey}
+                                    viewingChat={viewingChat}
+                                    chat={chat}
+                                    urlChatId={
+                                        urlChatId || pinnedActiveChatId || null
+                                    }
+                                    instantOnly={instantOnly}
+                                    streamingEnabled={user.streamingEnabled}
                                     selectedEntityId={effectiveSelectedEntityId}
+                                    entities={entities}
+                                    entityIconSize="lg"
+                                    onCopyAndContinue={
+                                        readOnly ? handleCopyChat : undefined
+                                    }
+                                    copyInProgress={addChat.isPending}
                                 />
                             </div>
-                        )}
-                        <div
-                            data-testid="main-chat-content"
-                            className={`flex-1 overflow-hidden relative ${
-                                canvasContent && canvasVisible ? "hidden" : ""
-                            }`}
-                        >
-                            <ChatContent
-                                key={chatContentInstanceKey}
-                                viewingChat={viewingChat}
-                                chat={chat}
-                                urlChatId={urlChatId}
-                                instantOnly={instantOnly}
-                                streamingEnabled={user.streamingEnabled}
-                                selectedEntityId={effectiveSelectedEntityId}
-                                entities={entities}
-                                entityIconSize="lg"
-                                onCopyAndContinue={
-                                    readOnly ? handleCopyChat : undefined
-                                }
-                                copyInProgress={addChat.isPending}
-                            />
                         </div>
-                    </div>
-                ) : (
-                    <div className="grow overflow-hidden flex gap-3">
-                        <div className="flex-1 overflow-auto">
-                            <ChatContent
-                                key={chatContentInstanceKey}
-                                viewingChat={viewingChat}
-                                chat={chat}
-                                urlChatId={urlChatId}
-                                instantOnly={instantOnly}
-                                streamingEnabled={user.streamingEnabled}
-                                selectedEntityId={effectiveSelectedEntityId}
-                                entities={entities}
-                                entityIconSize="lg"
-                                onCopyAndContinue={
-                                    readOnly ? handleCopyChat : undefined
-                                }
-                                copyInProgress={addChat.isPending}
-                            />
-                        </div>
-                        {canvasContent && canvasVisible && (
-                            <div
-                                className="flex-shrink-0 min-w-0 relative"
-                                style={{
-                                    width:
-                                        canvasWidth !== null
-                                            ? `${canvasWidth}%`
-                                            : "50%",
-                                    minWidth: "300px",
-                                }}
-                            >
-                                <Canvas
+                    ) : (
+                        <div className="grow overflow-hidden flex gap-3">
+                            <div className="flex-1 overflow-auto">
+                                <ChatContent
+                                    key={chatContentInstanceKey}
+                                    viewingChat={viewingChat}
+                                    chat={chat}
+                                    urlChatId={
+                                        urlChatId || pinnedActiveChatId || null
+                                    }
+                                    instantOnly={instantOnly}
+                                    streamingEnabled={user.streamingEnabled}
                                     selectedEntityId={effectiveSelectedEntityId}
+                                    entities={entities}
+                                    entityIconSize="lg"
+                                    onCopyAndContinue={
+                                        readOnly ? handleCopyChat : undefined
+                                    }
+                                    copyInProgress={addChat.isPending}
                                 />
                             </div>
-                        )}
-                    </div>
-                )}
-
+                            {canvasContent && canvasVisible && (
+                                <div
+                                    className="flex-shrink-0 min-w-0 relative"
+                                    style={{
+                                        width:
+                                            canvasWidth !== null
+                                                ? `${canvasWidth}%`
+                                                : "50%",
+                                        minWidth: "300px",
+                                    }}
+                                >
+                                    <Canvas
+                                        chatId={activeChatId}
+                                        selectedEntityId={
+                                            effectiveSelectedEntityId
+                                        }
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </TabContentLoader>
                 <AlertDialog
                     open={showDeleteConfirm}
                     onOpenChange={setShowDeleteConfirm}

@@ -1,3 +1,4 @@
+import { isReasoningEffortName } from "../../../../src/utils/modelReasoningEffort.js";
 import { getCurrentUser, handleError } from "../../utils/auth";
 import {
     getClient,
@@ -8,7 +9,6 @@ import {
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-const VALID_REASONING_EFFORTS = ["none", "low", "medium", "high"];
 const UPPER_SNAKE_CASE = /^[A-Z_][A-Z0-9_]*$/;
 const NO_STORE_HEADERS = {
     "Cache-Control": "no-store, max-age=0, must-revalidate",
@@ -94,11 +94,12 @@ export async function PATCH(req, { params }) {
         // Validate reasoningEffort
         if (
             reasoningEffort !== undefined &&
-            !VALID_REASONING_EFFORTS.includes(reasoningEffort)
+            reasoningEffort !== null &&
+            !isReasoningEffortName(reasoningEffort)
         ) {
             return jsonNoStore(
                 {
-                    error: `Invalid reasoningEffort. Must be one of: ${VALID_REASONING_EFFORTS.join(", ")}`,
+                    error: "Invalid reasoningEffort. Use a configured model level or compatible alias.",
                 },
                 { status: 400 },
             );

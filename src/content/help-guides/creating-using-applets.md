@@ -9,6 +9,8 @@ date: "2026-08-17"
 
 Applets are custom AI-powered mini-applications that you can create, test, publish, share, and reuse.
 
+New applets use a layout suited to their task and Concierge's surrounding interface. Attach a template, screenshot or brand guide when you want a particular design; your instructions take precedence over the default styling. A targeted edit preserves the existing design. Full pages and Home widgets have separate layouts, and fixed-color templates can keep their appearance in both light and dark mode.
+
 ### What Are Applets?
 
 Applets are interactive workflows with their own UI, files, instructions, and optional access to connected services. Think of them as specialized tools built on top of Concierge's AI capabilities.
@@ -33,11 +35,13 @@ If a generated applet cover link expires, Concierge automatically renews access 
 1. From **Applet Library → My Applets**, click **Create Applet** and describe what you want to build, or start from an open chat canvas
 2. Concierge opens a saved chat with the canvas already showing the generating applet preview
 3. Review the live canvas preview as Concierge creates the applet and starts metadata/image generation in the background
-4. Use **Full page** and **Home widget** to edit the two layouts separately. The widget is a compact version sized for an Interactive Home tile; if it does not exist yet, Concierge generates it when you open **Home widget**. Use **Regenerate widget** (under **More actions** on the chat canvas, or the footer in the Home modify editor) to rebuild a preview from the full page, then **Save widget** to put it on Home. Changes Concierge makes to the full-page Draft do not update the Home tile until the widget HTML is saved (**Save widget** or Concierge's widget update).
+4. Use **Full page** and **Home widget** to edit the two layouts separately. The widget is a compact version sized for an Interactive Home tile; if it does not exist yet, Concierge generates it when you open **Home widget**. Use **Regenerate widget** (in the Home tile header, under **More actions** on the chat canvas, or in the app editor) to rebuild a preview from the full page, then **Save widget** to put it on Home. Changes Concierge makes to the full-page Draft do not update the Home tile until the widget HTML is saved (**Save widget** or Concierge's widget update).
 5. For revisions to an existing applet, Concierge edits the applet's Draft workspace HTML file instead of generating a separate applet
 6. Use the **Code** tab for direct HTML changes when needed
 7. Test the applet in the preview and ask Concierge for revisions
 8. **Publish** only when you want other users to see the current version
+
+Choose **Open HTML in new tab** to run the selected applet draft, saved version, or widget with its AI tools. Unsaved code edits open in a copy private to that tab.
 
 Large applets preview with the same page-style scrolling used by published applets, so layout that depends on scrolling, overlays, or fixed positioning can be tested before publishing.
 
@@ -96,7 +100,7 @@ During this upgrade, Concierge keeps a migration spinner on screen until the app
 
 **Applet Library → My Applets** stays focused on current canvas applets. Use **Applet Library → Workspaces** to open legacy workspace applets and regular workspaces, or to create a new workspace.
 
-Workspaces remain available for prompt collections and files. Applets migrated from workspaces can still run the workspace prompts they were built with through the applet SDK.
+Workspaces remain available for prompt collections and files. Applets migrated from workspaces can still run the workspace prompts they were built with through the applet SDK. In the workspace prompt editor, Agent Mode hides the Reasoning setting when the selected model reports no adjustable levels.
 
 ### Sharing Applets
 
@@ -124,3 +128,13 @@ Workspaces remain available for prompt collections and files. Applets migrated f
 Subtitle files in SRT or VTT format can be uploaded even when your browser does not identify their file type.
 
 If a newly generated applet cannot be saved, the error includes its existing applet ID or uploaded file path when available. Ask Concierge to recover that saved file instead of generating the applet again. Keep the canvas open if the upload itself failed.
+
+Use **Discuss with agent** on your custom Home page, an open app, a Home tile, or the app library menu to request changes. Owners and shared editors open a normal saved chat with the current app in Canvas. Returning to the app resumes your own discussion across devices; each editor has a separate conversation. Use **Home widget** for tile changes and **Full page** for the app itself.
+
+### Agent request limits
+
+Agent calls share limits across all your applets and browser tabs: up to three at once, 12 starts per minute, and 60 starts per hour. If an app reaches a limit, wait for the retry time shown in the error. Rapidly reopening the app does not reset the limit. Stopping or disconnecting a call cancels its running work; requests also have a five-minute deadline.
+
+Applet authors should start agent calls from deliberate user actions, reuse completed results, and cancel superseded calls with `AbortController`. The SDK retries short rate limits, but returns longer waits as an error with `retryAfter` instead of keeping a hidden retry running. The SDK's `retryAfter` is in milliseconds; divide by 1000 when displaying seconds. Preserve completed batch results so a rate limit does not require starting over.
+
+A standalone HTML preview can open before the applet is registered. Applet storage and registry actions require the ID assigned when you save the applet.

@@ -1,5 +1,12 @@
 const isEnvTrue = (value) => String(value).toLowerCase() === "true";
+const MAI_2_MODEL_OPTION_KEYS = new Set([
+    "mai2",
+    "mai-2",
+    "maitranscribe2",
+    "mai-transcribe-2",
+]);
 const MAI_MODEL_OPTION_KEYS = new Set([
+    ...MAI_2_MODEL_OPTION_KEYS,
     "mai",
     "mai1.5",
     "mai-1.5",
@@ -19,6 +26,10 @@ const MODEL_OPTIONS = {
     "mai-1.5": "MAI-Transcribe-1.5",
     "maitranscribe1.5": "MAI-Transcribe-1.5",
     "mai-transcribe-1.5": "MAI-Transcribe-1.5",
+    mai2: "MAI-Transcribe-2",
+    "mai-2": "MAI-Transcribe-2",
+    maitranscribe2: "MAI-Transcribe-2",
+    "mai-transcribe-2": "MAI-Transcribe-2",
     xai: "xAI",
     "xai+gemini": "xAI + Gemini",
 };
@@ -77,6 +88,27 @@ export function getTranscribeDefaultModelOption() {
     );
 }
 
+// The configured TRANSCRIBE_DEFAULT_MODEL_OPTION, or null when unset or
+// disabled. Unlike getTranscribeDefaultModelOption() it has no fallback.
+export function getConfiguredTranscribeDefaultModelOption() {
+    return getConfiguredTranscribeModelOption(
+        process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION,
+    );
+}
+
+// Defaults that word-timestamped requests may follow. Deliberately not derived
+// from normalizeTranscribeTaskMetadata(), which also passes other models
+// through (Whisper, xAI, Scribe v2, Gemini 3.5); those stay on xAI + Gemini
+// until they are added here on purpose.
+const WORD_TIMESTAMP_DEFAULT_MODEL_OPTIONS = new Set([
+    "MAI-Transcribe-2",
+    "xAI + Gemini",
+]);
+
+export function isWordTimestampDefaultModelOption(modelOption) {
+    return WORD_TIMESTAMP_DEFAULT_MODEL_OPTIONS.has(modelOption);
+}
+
 export function getTranscribeAlternateModelOption() {
     return (
         getConfiguredTranscribeModelOption(
@@ -112,7 +144,10 @@ export function assertXaiTranscribeEnabled(modelOption) {
 }
 
 export function normalizeTranscribeTaskMetadata(metadata = {}) {
-    if (!isMaiTranscribeModelOption(metadata.modelOption)) {
+    if (
+        !isMaiTranscribeModelOption(metadata.modelOption) ||
+        MAI_2_MODEL_OPTION_KEYS.has(normalizeModelOption(metadata.modelOption))
+    ) {
         if (normalizeModelOption(metadata.modelOption) !== "gemini") {
             return metadata;
         }

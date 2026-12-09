@@ -43,66 +43,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useItemSelection } from "./images/hooks/useItemSelection";
 
-// Parse all memory sections into a flat list with section field
-const parseAllMemory = (parsedMemory) => {
-    const allItems = [];
-    const sections = [
-        { key: "memorySelf", label: "Self" },
-        { key: "memoryUser", label: "User" },
-        { key: "memoryDirectives", label: "Directives" },
-        { key: "memoryTopics", label: "Topics" },
-    ];
-
-    sections.forEach((section) => {
-        const memoryString = parsedMemory[section.key] || "";
-        if (!memoryString || !memoryString.trim()) return;
-
-        const lines = memoryString.split("\n");
-        lines.forEach((line, index) => {
-            const trimmed = line.trim();
-            if (!trimmed) return;
-
-            const parts = trimmed.split("|");
-            if (parts.length >= 3) {
-                allItems.push({
-                    id: `${section.key}-${index}`,
-                    section: section.key,
-                    sectionLabel: section.label,
-                    priority: parts[0].trim(),
-                    timestamp: parts[1].trim(),
-                    content: parts.slice(2).join("|").trim(),
-                });
-            }
-        });
-    });
-
-    return allItems;
-};
-
-// Serialize items back to memory structure
-const serializeMemory = (items) => {
-    const sections = {
-        memorySelf: [],
-        memoryUser: [],
-        memoryDirectives: [],
-        memoryTopics: [],
-    };
-
-    items.forEach((item) => {
-        const timestamp = item.timestamp || new Date().toISOString();
-        sections[item.section].push(
-            `${item.priority}|${timestamp}|${item.content}`,
-        );
-    });
-
-    return {
-        memorySelf: sections.memorySelf.join("\n"),
-        memoryUser: sections.memoryUser.join("\n"),
-        memoryDirectives: sections.memoryDirectives.join("\n"),
-        memoryTopics: sections.memoryTopics.join("\n"),
-        memoryVersion: items[0]?.memoryVersion || "",
-    };
-};
+import {
+    openArchive,
+    serializeMemory,
+    encryptMemoryBackup,
+    readMemoryBackup,
+    verifyMemorySave,
+} from "../utils/memoryArchive";
 
 function MemoryItem({
     item,
@@ -331,7 +278,14 @@ function MemoryItem({
 }
 
 // Export the content component so it can be used without the Modal wrapper
-export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
+export const MemoryEditorContent = (props) => (
+    <MemoryEditorForm
+        key={JSON.stringify([props.user?.contextId, props.entityId])}
+        {...props}
+    />
+);
+
+const MemoryEditorForm = ({ user, entityId, aiName, onClose, onSaved }) => {
     const { t } = useTranslation();
     const { direction } = useContext(LanguageContext);
     const isRTL = direction === "rtl";
@@ -339,6 +293,8 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
     const apolloClient = useApolloClient();
     const containerRef = useRef(null);
 
+    const [original, setOriginal] = useState({});
+    const [revision, setRevision] = useState(null);
     const [items, setItems] = useState([]);
     const [editingId, setEditingId] = useState(null);
     const [searchQuery, setSearchQuery] = useState("");
@@ -366,73 +322,46 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
     const {
         data: memoryData,
         loading: memoryLoading,
+        error: memoryReadError,
         refetch: refetchMemory,
     } = useQuery(QUERIES.SYS_READ_MEMORY, {
-        variables: { contextId: user?.contextId, contextKey: user?.contextKey },
+        variables: {
+            contextId: user?.contextId,
+            contextKey: user?.contextKey,
+            entityId,
+        },
         skip: !user?.contextId,
-        fetchPolicy: "network-only",
+        fetchPolicy: "no-cache",
     });
 
-    useEffect(() => {
-        if (user?.contextId) {
-            refetchMemory();
-            setSaving(false);
-        }
-    }, [user?.contextId, refetchMemory]);
+    function showArchive(value) {
+        const archive = openArchive(value);
+        setOriginal(archive.original);
+        setItems(archive.items);
+        setIsParseable(archive.structured);
+        setRawMemory(archive.raw);
+    }
 
     useEffect(() => {
-        if (memoryData?.sys_read_memory?.result) {
-            const memoryString = memoryData.sys_read_memory.result.trim();
-
-            // Empty memory should be parseable
-            if (!memoryString) {
-                setItems([]);
-                setIsParseable(true);
-                setRawMemory("");
-                return;
-            }
-
-            try {
-                const parsed = JSON.parse(memoryString);
-                const allItems = parseAllMemory(parsed);
-                if (allItems.length > 0) {
-                    setItems(allItems);
-                    setIsParseable(true);
-                    setRawMemory("");
-                } else {
-                    // If parsed but no items, check if it's valid structure
-                    // Check if the object has the expected memory keys (even if empty)
-                    const hasValidStructure =
-                        typeof parsed === "object" &&
-                        parsed !== null &&
-                        ("memorySelf" in parsed ||
-                            "memoryUser" in parsed ||
-                            "memoryDirectives" in parsed ||
-                            "memoryTopics" in parsed);
-                    if (hasValidStructure) {
-                        // Valid structure but empty items - still parseable
-                        setItems([]);
-                        setIsParseable(true);
-                        setRawMemory("");
-                    } else {
-                        // Not in expected format - show as raw text
-                        setItems([]);
-                        setIsParseable(false);
-                        setRawMemory(memoryString);
-                    }
-                }
-            } catch (e) {
-                // Failed to parse JSON - show as raw text
-                setItems([]);
-                setIsParseable(false);
-                setRawMemory(memoryString);
-            }
-        } else {
-            setItems([]);
-            setIsParseable(true);
-            setRawMemory("");
+        setRevision(null);
+        setItems([]);
+        setRawMemory("");
+        setOriginal({});
+        const response = memoryData?.sys_read_memory;
+        if (memoryLoading || !response) return;
+        try {
+            if (response.errors?.length)
+                throw new Error(response.errors.join(", "));
+            const value = JSON.parse(response.result);
+            if (!value.memoryRevision)
+                throw new Error("Memory revision unavailable.");
+            showArchive(value);
+            setRevision(value.memoryRevision);
+            setError("");
+        } catch (err) {
+            setError(err.message);
         }
-    }, [memoryData]);
+    }, [memoryData, memoryLoading, user?.contextId, entityId]);
 
     const filteredItems = useMemo(() => {
         let filtered = [...items];
@@ -576,14 +505,21 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
     };
 
     const handleConfirmClear = () => {
-        setItems([]);
+        showArchive({
+            memorySelf: "",
+            memoryDirectives: "",
+            memoryTopics: "",
+            memoryUser: "",
+            memoryLegacy: "",
+            memoryVersion: original.memoryVersion || "",
+        });
         clearSelection();
         setError("");
         setShowClearConfirm(false);
     };
 
     const handleSave = async () => {
-        if (!user?.contextId) {
+        if (!user?.contextId || !revision) {
             setError(t("User context not found"));
             return;
         }
@@ -594,48 +530,70 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
         try {
             let combinedMemory;
             if (isParseable) {
-                const serialized = serializeMemory(items);
+                const serialized = serializeMemory(items, original);
                 combinedMemory = JSON.stringify(serialized);
             } else {
                 // Save raw memory as-is
-                combinedMemory = rawMemory;
+                combinedMemory = JSON.stringify(
+                    openArchive(JSON.parse(rawMemory)).original,
+                );
             }
-            await apolloClient.mutate({
+            const response = await apolloClient.mutate({
                 mutation: QUERIES.SYS_SAVE_MEMORY,
+                fetchPolicy: "no-cache",
                 variables: {
                     contextId: user.contextId,
                     contextKey: user.contextKey,
                     aiMemory: combinedMemory,
+                    entityId,
+                    expectedRevision: revision,
                 },
             });
+            verifyMemorySave(response, combinedMemory);
+            setRevision(null);
+            void refetchMemory().catch(() =>
+                setError(t("Memory saved. Reopen to edit again.")),
+            );
             setSaving(false);
             onSaved?.();
             onClose?.();
         } catch (error) {
-            console.error("Failed to save memory:", error);
             setError(
-                error.message || t("Failed to save memory. Please try again."),
+                error.message?.includes("Reload before saving")
+                    ? t("Memory changed. Reopen the editor before saving.")
+                    : error.message ||
+                          t("Failed to save memory. Please try again."),
             );
             setSaving(false);
         }
     };
 
-    const handleDownload = () => {
-        const serialized = serializeMemory(items);
-        const blob = new Blob([JSON.stringify(serialized, null, 2)], {
-            type: "application/json",
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        const now = new Date();
-        const date = now.toISOString().split("T")[0];
-        const time = now.toTimeString().split(" ")[0].replace(/:/g, "-");
-        a.download = `${(aiName || "concierge").toLowerCase()}-memory-${date}-${time}.json`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+    const handleDownload = async () => {
+        try {
+            const serialized = isParseable
+                ? JSON.stringify(serializeMemory(items, original), null, 2)
+                : rawMemory;
+            const backup = await encryptMemoryBackup(
+                serialized,
+                user?.contextKey,
+            );
+            const blob = new Blob([backup], {
+                type: "application/json",
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            const now = new Date();
+            const date = now.toISOString().split("T")[0];
+            const time = now.toTimeString().split(" ")[0].replace(/:/g, "-");
+            a.download = `${(aiName || "concierge").toLowerCase()}-memory-${date}-${time}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        } catch {
+            setError(t("Unable to encrypt memory backup."));
+        }
     };
 
     const handleUpload = (event) => {
@@ -643,16 +601,15 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
         setError("");
         if (file) {
             const reader = new FileReader();
-            reader.onload = (e) => {
+            reader.onload = async (e) => {
                 try {
-                    const uploaded = JSON.parse(e.target.result);
-                    if (!uploaded || typeof uploaded !== "object") {
-                        throw new Error(t("Invalid memory file format"));
-                    }
-                    const allItems = parseAllMemory(uploaded);
-                    setItems(allItems);
-                } catch (error) {
-                    console.error("Failed to parse memory file:", error);
+                    showArchive(
+                        await readMemoryBackup(
+                            e.target.result,
+                            user?.contextKey,
+                        ),
+                    );
+                } catch {
                     setError(
                         t(
                             "Failed to parse memory file. Please ensure it is a valid JSON file with the correct memory structure.",
@@ -673,7 +630,9 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
         }
     };
 
-    const memorySize = JSON.stringify(serializeMemory(items)).length;
+    const memorySize = isParseable
+        ? JSON.stringify(serializeMemory(items, original)).length
+        : rawMemory.length;
 
     // Helper to clear all filters
     const clearAllFilters = () => {
@@ -701,12 +660,12 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
 
     return (
         <div className="flex flex-col h-[calc(100vh-200px)] min-h-[600px]">
-            {error && (
+            {(error || memoryReadError) && (
                 <div
                     className={`text-red-500 text-xs p-2 bg-red-50 dark:bg-red-900/20 rounded mb-3 ${isRTL ? "text-right" : "text-left"}`}
                     dir={direction}
                 >
-                    {error}
+                    {error || t("Unable to read memory.")}
                 </div>
             )}
 
@@ -758,6 +717,7 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
                                         <button
                                             className={actionButtonClass}
                                             onClick={handleDownload}
+                                            disabled={!revision}
                                         >
                                             <Download className="h-4 w-4" />
                                         </button>
@@ -1068,7 +1028,7 @@ export const MemoryEditorContent = ({ user, aiName, onClose, onSaved }) => {
                         <button
                             className="lb-primary text-xs flex-1 sm:flex-initial flex items-center justify-center gap-2"
                             onClick={handleSave}
-                            disabled={saving}
+                            disabled={saving || !revision || memoryLoading}
                         >
                             {saving && <Spinner size="sm" />}
                             {t("Save")}

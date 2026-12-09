@@ -43,13 +43,13 @@ export async function GET(request, { params }) {
         if (params.taskId === "latest" && !automation.latestRunTaskId) {
             let candidates = await Task.find({
                 owner: ownerId,
-                type: AUTOMATION_TASK_TYPE,
+                type: { $in: [AUTOMATION_TASK_TYPE, "published-task-run"] },
                 automationRefId: automation._id,
             });
             if (!candidates.length) {
                 const recent = await Task.find({
                     owner: ownerId,
-                    type: AUTOMATION_TASK_TYPE,
+                    type: { $in: [AUTOMATION_TASK_TYPE, "published-task-run"] },
                 })
                     .sort({ createdAt: -1 })
                     .limit(150)

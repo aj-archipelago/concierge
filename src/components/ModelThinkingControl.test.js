@@ -79,10 +79,12 @@ it("normalizes model changes, offers only supported stops, and respects RTL", ()
     expect(
         screen.getByRole("group", { name: "thinkingControl.settings" }),
     ).toHaveAttribute("dir", "rtl");
-    fireEvent.change(screen.getByLabelText("Model"), {
-        target: { value: "b" },
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: /B/ }));
+    expect(save).toHaveBeenCalledWith({
+        model: "b",
+        reasoningEffort: "medium",
     });
-    expect(save).toHaveBeenCalledWith({ model: "b", reasoningEffort: "low" });
     rerender(
         <ModelThinkingPanel
             models={models}
@@ -131,3 +133,45 @@ it("disables a fixed level and all controls while saving", () => {
     );
     expect(save).not.toHaveBeenCalled();
 });
+
+it("renders and saves xhigh, max, and future metadata levels without a whitelist", () => {
+    const save = jest.fn();
+    const model = {
+        supportedReasoningEfforts: [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+        ],
+    };
+    render(<ThinkingSlider model={model} value="max" onChange={save} />);
+    expect(screen.getByRole("slider")).toHaveAttribute("max", "6");
+    expect(screen.getByRole("slider")).toHaveValue("5");
+    for (const value of ["xhigh", "max", "ultra"]) {
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: `reasoning_effort_level_${value}`,
+            }),
+        );
+        expect(save).toHaveBeenLastCalledWith(value);
+    }
+});
+
+it("shows no slider for a model with an explicit empty level list", () => {
+    render(
+        <ThinkingSlider
+            model={{ supportedReasoningEfforts: [] }}
+            value="max"
+            onChange={jest.fn()}
+        />,
+    );
+    expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+    expect(screen.getByText("thinkingControl.unsupported")).toBeInTheDocument();
+});
+
+jest.mock("../../app/queries/modelPerformance", () => ({
+    useModelPerformance: () => ({ data: {} }),
+}));

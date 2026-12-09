@@ -1,5 +1,7 @@
 "use client";
 
+import OverflowScrollArea from "../OverflowScrollArea";
+
 import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Compass, User, Zap, Users, SlidersHorizontal } from "lucide-react";
@@ -161,9 +163,11 @@ export default function PersonalizationPortal({
                                 {t(selectedTab.description)}
                             </p>
                         </header>
-                        <div
+                        <OverflowScrollArea
                             key={activeTab}
-                            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-1 sm:px-8 sm:pb-8"
+                            label={t(selectedTab.labelKey)}
+                            className="flex-1"
+                            viewportClassName="px-4 pb-6 pt-1 sm:px-8 sm:pb-8"
                         >
                             {activeTab === "discover" && <DiscoverSection />}
                             {activeTab === "profile" && <ProfileSection />}
@@ -173,7 +177,7 @@ export default function PersonalizationPortal({
                                     initialSubTab={capabilitiesSubTab}
                                 />
                             )}
-                        </div>
+                        </OverflowScrollArea>
                     </div>
                 </div>
             </DialogContent>

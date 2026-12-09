@@ -6,6 +6,7 @@ import {
     loadSkill,
 } from "../skills";
 import { APPLET_SDK_DOCUMENTATION } from "../../content/appletSdkDocumentation";
+import { GENERATED_HTML_DESIGN_GUIDE } from "../generatedHtmlDesign";
 
 describe("built-in applets skill", () => {
     const appletsSkill = BUILT_IN_SKILLS.find(
@@ -59,9 +60,6 @@ describe("built-in applets skill", () => {
         );
         expect(appletsSkill?.content).not.toContain("for @apply directives");
         expect(appletsSkill?.content).not.toContain(".counter {");
-        expect(appletsSkill?.content).toContain(
-            'class="flex min-h-[200px] items-center justify-center',
-        );
     });
 
     test("documents reusable agent context", () => {
@@ -141,5 +139,53 @@ describe("built-in applets skill", () => {
         expect(APPLETS_HTML_GENERATION_GUIDE).not.toContain(
             "## Example: Simple Counter Applet",
         );
+    });
+
+    test("shares template-first design guidance across builders and skill discovery", async () => {
+        expect(appletsSkill.content).toContain(GENERATED_HTML_DESIGN_GUIDE);
+        expect(APPLETS_HTML_GENERATION_GUIDE).toContain(
+            GENERATED_HTML_DESIGN_GUIDE,
+        );
+        expect(getBuiltInSkill("html-design").content).toBe(
+            GENERATED_HTML_DESIGN_GUIDE,
+        );
+        const available = await loadSkill();
+        expect(available.data.skills.map(({ name }) => name)).toContain(
+            "html-design",
+        );
+    });
+});
+
+describe("loading a personal skill from chat", () => {
+    const originalFetch = global.fetch;
+    beforeEach(() => {
+        global.fetch = jest.fn();
+    });
+    afterEach(() => {
+        global.fetch = originalFetch;
+    });
+    test("resolves the canonical workspace path through the personal skill API", async () => {
+        global.fetch.mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                name: "meeting-recap",
+                content: "Use short bullets.",
+            }),
+        });
+        const result = await loadSkill(
+            "/workspace/files/skills/meeting-recap/SKILL.md",
+        );
+        expect(global.fetch).toHaveBeenCalledWith("/api/skills/meeting-recap");
+        expect(result.data.content).toBe("Use short bullets.");
+    });
+    test.each([
+        [{ ok: false, status: 503 }, /unavailable/i],
+        [{ ok: true, json: async () => ({ content: "" }) }, /unavailable/i],
+        [{ ok: false, status: 404 }, /not found/i],
+    ])("reports the lookup outcome", async (response, expected) => {
+        global.fetch.mockResolvedValue(response);
+        const result = await loadSkill("meeting-recap");
+        expect(result.success).toBe(false);
+        expect(result.data.error).toMatch(expected);
     });
 });

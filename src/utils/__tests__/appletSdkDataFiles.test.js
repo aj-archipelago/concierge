@@ -75,7 +75,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         test("automatically identifies the applet without accepting a context ID", async () => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "applet-123";
+            meta.content = "507f1f77bcf86cd799439011";
             document.head.appendChild(meta);
             fetchMock.mockResolvedValue({
                 ok: true,
@@ -92,7 +92,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 expect.objectContaining({
                     body: JSON.stringify({
                         messages: [{ role: "user", content: "Use my context" }],
-                        appletId: "applet-123",
+                        appletId: "507f1f77bcf86cd799439011",
                         stream: true,
                     }),
                 }),
@@ -102,7 +102,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         test("forwards an AbortSignal so callers can cancel in-flight work", async () => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "applet-123";
+            meta.content = "507f1f77bcf86cd799439011";
             document.head.appendChild(meta);
             const controller = new AbortController();
             fetchMock.mockResolvedValue({
@@ -126,7 +126,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         test("resolves the complete response from the streaming transport", async () => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "applet-123";
+            meta.content = "507f1f77bcf86cd799439011";
             document.head.appendChild(meta);
             const encoder = new TextEncoder();
             fetchMock.mockResolvedValue({
@@ -424,7 +424,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -466,7 +466,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 credentials: "include",
                 signal: undefined,
                 body: JSON.stringify({
-                    appletId: "abc123",
+                    appletId: "507f1f77bcf86cd799439012",
                     text: "How is the US doing in the world cup?",
                     contextInfo: {
                         topic: "US soccer",
@@ -557,7 +557,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 credentials: "include",
                 signal: undefined,
                 body: JSON.stringify({
-                    appletId: "abc123",
+                    appletId: "507f1f77bcf86cd799439012",
                     text: "How is the US doing?",
                     stream: true,
                 }),
@@ -636,7 +636,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             await ConciergeSDK.sourceQa.query({ question: "What happened?" });
 
             expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 text: "What happened?",
                 stream: true,
             });
@@ -677,7 +677,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                     headers: { "Content-Type": "application/json" },
                     credentials: "include",
                     body: JSON.stringify({
-                        appletId: "abc123",
+                        appletId: "507f1f77bcf86cd799439012",
                         language: "ar",
                         prewarmAnswers: false,
                     }),
@@ -691,12 +691,12 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
             fetchMock.mockResolvedValue({
                 ok: true,
                 json: async () => ({
-                    appletId: "abc123",
+                    appletId: "507f1f77bcf86cd799439012",
                     attached: true,
                     canManage: true,
                 }),
@@ -707,11 +707,11 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.agentContext.getAccess();
 
             expect(fetchMock).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/agent-context",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/agent-context",
                 expect.objectContaining({ method: "GET" }),
             );
             expect(result).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 attached: true,
                 canManage: true,
             });
@@ -726,7 +726,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -740,7 +740,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.data.get();
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/data",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/data",
                     {
                         method: "GET",
                         credentials: "include",
@@ -763,7 +763,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.data.get("settings");
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/data?key=settings",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/data?key=settings",
                     {
                         method: "GET",
                         credentials: "include",
@@ -879,7 +879,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.data.set("counter", 42);
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/data",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/data",
                     {
                         method: "PUT",
                         headers: { "Content-Type": "application/json" },
@@ -952,6 +952,25 @@ describe("ConciergeSDK data and files namespaces", () => {
                 }
             });
 
+            test("long quota windows surface immediately instead of scheduling a hidden retry", async () => {
+                global.fetch.mockResolvedValue({
+                    ok: false,
+                    status: 429,
+                    headers: { get: () => "1800" },
+                    json: async () => ({
+                        error: "Hourly limit",
+                        code: "APPLET_SDK_USER_LIMITED",
+                    }),
+                });
+                await expect(
+                    ConciergeSDK.data.set("counter", 42),
+                ).rejects.toMatchObject({
+                    status: 429,
+                    retryAfter: 1800000,
+                });
+                expect(global.fetch).toHaveBeenCalledTimes(1);
+            });
+
             test("retries rate-limited writes then succeeds", async () => {
                 jest.useFakeTimers();
                 global.fetch
@@ -992,7 +1011,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1007,7 +1026,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.files.list();
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/files",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/files",
                     {
                         method: "GET",
                         credentials: "include",
@@ -1035,7 +1054,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.files.upload(file);
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/files",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/files",
                     expect.objectContaining({
                         method: "POST",
                         credentials: "include",
@@ -1064,7 +1083,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             test("returns correct URL", () => {
                 const url = ConciergeSDK.files.getContentUrl("file123");
                 expect(url).toBe(
-                    "/api/canvas-applets/abc123/files/file123/content",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/files/file123/content",
                 );
             });
 
@@ -1091,7 +1110,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.files.delete("photo.jpg");
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/files?filename=photo.jpg",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/files?filename=photo.jpg",
                     {
                         method: "DELETE",
                         credentials: "include",
@@ -1109,7 +1128,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 await ConciergeSDK.files.delete("my file (1).jpg");
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/canvas-applets/abc123/files?filename=my%20file%20(1).jpg",
+                    "/api/canvas-applets/507f1f77bcf86cd799439012/files?filename=my%20file%20(1).jpg",
                     expect.any(Object),
                 );
             });
@@ -1132,7 +1151,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1150,7 +1169,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.sharedData.get("workspace");
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace",
                 {
                     method: "GET",
                     credentials: "include",
@@ -1192,7 +1211,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             });
 
             expect(global.fetch).toHaveBeenLastCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace",
                 {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
@@ -1222,7 +1241,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.sharedData.backups("workspace");
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace/backups",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace/backups",
                 {
                     method: "GET",
                     credentials: "include",
@@ -1248,7 +1267,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             );
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace/restore",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace/restore",
                 {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -1281,7 +1300,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             await ConciergeSDK.sharedData.restore("workspace", 3);
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace/restore",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace/restore",
                 {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -1296,7 +1315,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             await ConciergeSDK.sharedData.set("workspace", { sources: [2] });
 
             expect(global.fetch).toHaveBeenLastCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace",
                 expect.objectContaining({
                     body: JSON.stringify({
                         value: { sources: [2] },
@@ -1334,7 +1353,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             await ConciergeSDK.sharedData.reset("workspace", { sources: [] });
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/shared-data/workspace",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/shared-data/workspace",
                 {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
@@ -1352,7 +1371,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1369,7 +1388,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.workspace.prompts.list();
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/workspace-prompts",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/workspace-prompts",
                 {
                     method: "GET",
                     credentials: "include",
@@ -1392,7 +1411,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             });
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/canvas-applets/abc123/workspace-prompts/prompt-1/run",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/workspace-prompts/prompt-1/run",
                 {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -1419,7 +1438,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1441,7 +1460,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             expect(body).toMatchObject({
                 key: "background",
                 operation: "ensure-image",
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
             });
         });
 
@@ -1531,7 +1550,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 }),
             );
             expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 operation: "transcribe",
                 url: "https://example.com/video.mp4",
                 language: "ar",
@@ -1574,7 +1593,7 @@ describe("ConciergeSDK data and files namespaces", () => {
 
             expect(global.fetch).toHaveBeenNthCalledWith(
                 1,
-                "/api/canvas-applets/abc123/files",
+                "/api/canvas-applets/507f1f77bcf86cd799439012/files",
                 expect.objectContaining({
                     method: "POST",
                     credentials: "include",
@@ -1591,7 +1610,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 }),
             );
             expect(JSON.parse(global.fetch.mock.calls[1][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 operation: "transcribe",
                 fileId: "file-123",
                 responseFormat: "vtt",
@@ -1613,7 +1632,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             });
 
             expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 operation: "transcribe",
                 fileId: "file-123",
                 responseFormat: "vtt",
@@ -1639,7 +1658,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
                 body: JSON.stringify({
-                    appletId: "abc123",
+                    appletId: "507f1f77bcf86cd799439012",
                     operation: "translate-subtitles",
                     text: "1\n00:00:00,000 --> 00:00:01,000\nHello",
                     to: "Arabic",
@@ -1663,7 +1682,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.media.models();
 
             expect(global.fetch).toHaveBeenCalledWith(
-                "/api/applet/models?appletId=abc123&kind=media",
+                "/api/applet/models?appletId=507f1f77bcf86cd799439012&kind=media",
                 {
                     method: "GET",
                     credentials: "include",
@@ -1704,7 +1723,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 }),
             );
             expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 operation: "create-media",
                 outputType: "image",
                 mediaKind: "image",
@@ -1737,7 +1756,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             });
 
             expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                appletId: "abc123",
+                appletId: "507f1f77bcf86cd799439012",
                 operation: "create-media",
                 outputType: "audio",
                 mediaKind: "tts",
@@ -1792,7 +1811,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1811,7 +1830,7 @@ describe("ConciergeSDK data and files namespaces", () => {
             const result = await ConciergeSDK.tasks.get(taskId);
 
             expect(global.fetch).toHaveBeenCalledWith(
-                `/api/applet/tasks/${taskId}?appletId=abc123`,
+                `/api/applet/tasks/${taskId}?appletId=507f1f77bcf86cd799439012`,
                 {
                     method: "GET",
                     credentials: "include",
@@ -1866,7 +1885,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1911,7 +1930,7 @@ describe("ConciergeSDK data and files namespaces", () => {
         beforeEach(() => {
             const meta = document.createElement("meta");
             meta.name = "applet-id";
-            meta.content = "abc123";
+            meta.content = "507f1f77bcf86cd799439012";
             document.head.appendChild(meta);
         });
 
@@ -1930,7 +1949,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 const result = await ConciergeSDK.models.list();
 
                 expect(global.fetch).toHaveBeenCalledWith(
-                    "/api/applet/models?appletId=abc123",
+                    "/api/applet/models?appletId=507f1f77bcf86cd799439012",
                     {
                         method: "GET",
                         credentials: "include",
@@ -1961,7 +1980,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                         headers: { "Content-Type": "application/json" },
                         credentials: "include",
                         body: JSON.stringify({
-                            appletId: "abc123",
+                            appletId: "507f1f77bcf86cd799439012",
                             prompt: "Translate hello to Arabic",
                             systemPrompt: "Return only the translation.",
                             model: "oai-gpt4o",
@@ -1983,7 +2002,7 @@ describe("ConciergeSDK data and files namespaces", () => {
                 });
 
                 expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-                    appletId: "abc123",
+                    appletId: "507f1f77bcf86cd799439012",
                     messages: [{ role: "user", content: "Classify this" }],
                 });
             });

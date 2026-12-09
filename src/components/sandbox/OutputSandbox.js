@@ -555,14 +555,17 @@ const OutputSandbox = forwardRef(
                     const {
                         generateFilteredSandboxHtml,
                         extractHtmlStructure,
+                        getHtmlPresentationKey,
                     } = await import("../../utils/themeUtils");
                     if (cancelled || iframeRef.current !== iframe) return;
 
                     // Extract head and body content to check if head changed
                     const { headContent, bodyContent } =
                         extractHtmlStructure(content);
+                    const headKey =
+                        headContent + getHtmlPresentationKey(content);
                     const headContentChanged =
-                        headContent !== lastHeadContentRef.current;
+                        headKey !== lastHeadContentRef.current;
                     const themeChanged = theme !== lastThemeRef.current;
                     const paramsChanged =
                         appletParamsKey !== lastAppletParamsKeyRef.current;
@@ -682,7 +685,7 @@ const OutputSandbox = forwardRef(
                     });
 
                     // Update references
-                    lastHeadContentRef.current = headContent;
+                    lastHeadContentRef.current = headKey;
                     lastThemeRef.current = theme;
                     lastAppletParamsKeyRef.current = appletParamsKey;
 

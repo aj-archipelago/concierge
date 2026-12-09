@@ -4,6 +4,33 @@
 
 import { GET, POST } from "../route";
 
+test.each(["production", "hosted-development"])(
+    "local login is unavailable in %s",
+    async (mode) => {
+        const original = { ...process.env };
+        try {
+            process.env.NODE_ENV =
+                mode === "production" ? "production" : "development";
+            if (mode === "hosted-development")
+                process.env.WEBSITE_SITE_NAME = "hosted-dev";
+            const get = await GET(
+                new Request("https://concierge.example/api/auth/local"),
+            );
+            const post = await POST(
+                new Request("https://concierge.example/api/auth/local", {
+                    method: "POST",
+                    body: JSON.stringify({ email: "test@example.test" }),
+                }),
+            );
+            expect(get.status).toBe(404);
+            expect(post.status).toBe(404);
+            expect(post.headers.has("set-cookie")).toBe(false);
+        } finally {
+            process.env = original;
+        }
+    },
+);
+
 describe("GET /api/auth/local", () => {
     it("forwards a same-origin post-login redirect to the login page", async () => {
         const request = new Request(

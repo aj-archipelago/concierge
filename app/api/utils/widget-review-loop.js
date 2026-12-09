@@ -1,7 +1,7 @@
 import { WIDGET_FROM_FULL_PROMPT } from "../../../src/utils/homeWidgetCraft.js";
 import { reviewHtmlCitations } from "./html-citation-review.js";
 
-export const WIDGET_REVIEW_VERSION = 2;
+export const WIDGET_REVIEW_VERSION = 3;
 export const MAX_WIDGET_ATTEMPTS = 3;
 
 /** Bounded author/preview/repair loop. Only a reviewed candidate can be saved. */
@@ -33,7 +33,7 @@ export async function buildReviewedWidget({ sourceHtml, generate, inspect }) {
         }
         currentHtml = html;
         screenshot = review.screenshot;
-        prompt = `Review the attached contact sheet of this widget in English/LTR and Arabic/RTL, light and dark, at 360px and 560px wide (all 320px tall). Each panel is labeled.
+        prompt = `Review the attached contact sheet of this widget in English/LTR and Arabic/RTL, light and dark, at 280px, 360px and 560px wide (all 320px tall). Each panel is labeled.
 Repair the complete HTML using the visual evidence and these measured failures:
 ${JSON.stringify(review.issues)}
 Preserve the applet's purpose and SDK behavior. Check hierarchy, contrast, clipped or overlapping text, reachable controls, Arabic translation, mirrored layout, and quiet empty/loading/error states. Reduce content before shrinking typography. Do not put essential controls in hidden horizontal scrolling strips. Do not add decoration to fill space. Remove generic Ready badges, boilerplate footers and large empty result panels. For a writing tool, let the input occupy the useful space and reveal results only when there are results. Every dropdown option must fit when selected; use short labels.

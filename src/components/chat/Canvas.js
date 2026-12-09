@@ -49,6 +49,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "react-toastify";
 import { deleteFileFromCloud } from "../../../app/workspaces/[id]/components/chatFileUtils";
+import CanvasBrowserLink, {
+    workspacePreviewUrl,
+} from "./canvas/CanvasBrowserLink";
 import TabManager from "./canvas/TabManager";
 import GenerateHtmlDialog from "./canvas/GenerateHtmlDialog";
 import { uploadFileToMediaHelper } from "../../utils/fileUploadUtils";
@@ -111,11 +114,16 @@ function buildArticleWorkspacePath(file) {
  * - No state leaks or race conditions between tabs
  * - Faster tab switching (components stay mounted)
  */
-export default function Canvas({ selectedEntityId, editorLayout }) {
+export default function Canvas({
+    selectedEntityId,
+    editorLayout,
+    chatId: chatIdProp = null,
+}) {
     const { t } = useTranslation();
     const dispatch = useDispatch();
     const { user } = useContext(AuthContext);
-    const activeChatId = useGetActiveChatId();
+    const queryActiveChatId = useGetActiveChatId({ enabled: !chatIdProp });
+    const activeChatId = chatIdProp || queryActiveChatId;
 
     const getCanvasTabDisplayTitle = useCallback(
         (tab) => {
@@ -373,9 +381,9 @@ export default function Canvas({ selectedEntityId, editorLayout }) {
 
     const getHtmlPageContextRef = useRef(() => {
         const path = htmlWorkspacePathRef.current;
-        if (!path) return null;
+        if (!path && !htmlAppletIdRef.current) return null;
         const filename = htmlFilenameRef.current;
-        let context = `## HTML Canvas Context\n\nAn HTML file is currently loaded in the canvas (right side of the chat window).\n\n**File Information:**\n- **Type:** HTML / Applet\n- **Workspace path:** ${path}\n`;
+        let context = `## HTML Canvas Context\n\nAn HTML file is currently loaded in the canvas (right side of the chat window).\n\n**File Information:**\n- **Type:** HTML / Applet\n- **Workspace path:** ${path || "Not yet available; call GetAppletState before editing"}\n`;
         if (filename) {
             context += `- **Filename:** ${filename}\n`;
         }
@@ -390,7 +398,8 @@ export default function Canvas({ selectedEntityId, editorLayout }) {
                 context += `- **Canvas preview:** Home widget tile (~320px), not the full-page applet\n`;
             }
         }
-        context += `\nYou can edit it using bash commands (e.g. \`cat ${path}\`, \`echo '...' > ${path}\`, or use sed/awk). Use this exact workspace path; do not substitute a guessed /global/ path.`;
+        if (path)
+            context += `\nYou can edit it using bash commands (e.g. \`cat ${path}\`, \`echo '...' > ${path}\`, or use sed/awk). Use this exact workspace path; do not substitute a guessed /global/ path.`;
         if (htmlAppletViewModeRef.current === "widget") {
             context += ` The canvas Home widget preview does **not** refresh from that workspace file.`;
         } else {
@@ -459,7 +468,7 @@ export default function Canvas({ selectedEntityId, editorLayout }) {
             context += `- **Workspace path:** ${workspacePath}\n`;
         }
         if (workspacePath) {
-            context += `\nThe article file at **${workspacePath}** is the single source of truth — edit it with the workspace shell tool. The canvas re-reads the file after each shell write, so the user sees changes live.`;
+            context += `\nThe article tab points to **${workspacePath}**. Check **GetCanvasState** for its file status before editing. Write new content to this path and confirm the saved file is readable. The canvas re-reads the file after each shell write, so the user sees changes live.`;
         } else {
             context += `\nThis article has no workspace path yet. Ask the user (or use **CreateArticle**) to materialize one before editing.`;
         }
@@ -1028,6 +1037,8 @@ export default function Canvas({ selectedEntityId, editorLayout }) {
             openCanvas({
                 tabId,
                 type: "article",
+                newArticle: true,
+                fileStatus: "awaiting-write",
                 fileHash: null,
                 filename: `${slug}.html`,
                 title: t("Canvas") || "Canvas",
@@ -1979,6 +1990,18 @@ export default function Canvas({ selectedEntityId, editorLayout }) {
                         </div>
 
                         <div className="flex items-center gap-2 ps-2 flex-shrink-0">
+                            {isArticleType &&
+                                displayContent?.fileStatus === "saved" && (
+                                    <CanvasBrowserLink
+                                        href={
+                                            displayContent.articleId
+                                                ? `/api/articles/${encodeURIComponent(displayContent.articleId)}/content?preview=1`
+                                                : workspacePreviewUrl(
+                                                      displayContent.workspacePath,
+                                                  )
+                                        }
+                                    />
+                                )}
                             {isArticleType &&
                                 displayContent?.workspacePath &&
                                 !displayContent?.readOnly && (

@@ -106,11 +106,11 @@ export default function AutomationResultsPanel({ selectedId, onEdit }) {
 
     return (
         <div className="flex min-h-0 flex-col gap-3">
-            <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2.5">
+            <div className="rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-5">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                            <h2 className="break-words text-sm font-semibold text-gray-900 dark:text-gray-100">
+                            <h2 className="break-words text-xl font-semibold text-gray-900 dark:text-gray-100">
                                 {automation.name || t("Automation")}
                             </h2>
                             <Badge
@@ -123,9 +123,13 @@ export default function AutomationResultsPanel({ selectedId, onEdit }) {
                                         "bg-green-100 text-green-700 hover:bg-green-100 dark:bg-green-900/40 dark:text-green-200",
                                 )}
                             >
-                                {automation.enabled
-                                    ? t("Enabled")
-                                    : t("Disabled")}
+                                {t(
+                                    automation.schedule?.frequency === "manual"
+                                        ? "taskDesk.onDemand"
+                                        : automation.enabled
+                                          ? "taskDesk.scheduled"
+                                          : "taskDesk.schedulePaused",
+                                )}
                             </Badge>
                             {latestRun && (
                                 <StatusBadge status={latestRun.status} />

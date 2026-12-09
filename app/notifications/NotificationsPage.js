@@ -327,8 +327,16 @@ export default function NotificationsPage() {
     const [showDeleteOldDialog, setShowDeleteOldDialog] = useState(false);
     const [deleteNotificationTarget, setDeleteNotificationTarget] =
         useState(null);
-    const { data, fetchNextPage, hasNextPage, isFetchingNextPage, status } =
-        useInfiniteInbox();
+    const {
+        data,
+        fetchNextPage,
+        hasNextPage,
+        isFetchingNextPage,
+        isFetching,
+        isError,
+        refetch,
+        status,
+    } = useInfiniteInbox();
 
     const deleteNotification = useDeleteInboxItem();
     const markNotificationsRead = useMarkNotificationsRead();
@@ -337,10 +345,10 @@ export default function NotificationsPage() {
     const deleteOldTasks = useDeleteOldTasks();
 
     useEffect(() => {
-        if (inView && hasNextPage) {
+        if (inView && hasNextPage && !isFetching && !isError) {
             fetchNextPage();
         }
-    }, [inView, hasNextPage, fetchNextPage]);
+    }, [inView, hasNextPage, isFetching, isError, fetchNextPage]);
 
     const handleDelete = (notification) => {
         setDeleteNotificationTarget({
@@ -367,7 +375,10 @@ export default function NotificationsPage() {
         }
     }, [cancelRequestId, cancelRequest]);
 
-    const notifications = data?.pages.flatMap((page) => page.requests) ?? [];
+    const notifications =
+        data?.pages
+            .flatMap((page) => page?.requests ?? [])
+            .filter((item) => item?._id) ?? [];
     const { data: colleagues = [] } = useColleagues({
         ids: [
             ...new Set(
@@ -420,7 +431,7 @@ export default function NotificationsPage() {
     };
 
     return (
-        <div className="p-2">
+        <div className="p-2" dir={direction}>
             <PageHeader title={t("All notifications")}>
                 <HeaderAction
                     icon={ClockIcon}
@@ -431,11 +442,28 @@ export default function NotificationsPage() {
                 />
             </PageHeader>
             <div className="space-y-4">
+                {isError && (
+                    <div
+                        role="alert"
+                        className="flex flex-col gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                        <p>{t("notifications.loadError")}</p>
+                        <button
+                            type="button"
+                            onClick={() => refetch()}
+                            disabled={isFetching}
+                            aria-busy={isFetching}
+                            className="min-h-10 shrink-0 rounded-md border border-amber-400 px-3 py-2 font-medium hover:bg-amber-100 disabled:opacity-50 dark:border-amber-600 dark:hover:bg-amber-900/50"
+                        >
+                            {t(isFetching ? "bootstrap.retrying" : "Retry")}
+                        </button>
+                    </div>
+                )}
                 {status === "pending" ? (
                     <div className="flex justify-center">
                         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-gray-900 dark:border-gray-100" />
                     </div>
-                ) : notifications.length === 0 ? (
+                ) : notifications.length === 0 && !isError ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400">
                         {t("No notifications")}
                     </p>

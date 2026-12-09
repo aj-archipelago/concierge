@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import ColleagueSelect from "./ColleagueSelect";
+import { useColleagues } from "../../hooks/useColleagues";
 
 jest.mock("../../App", () => ({
     CurrentUserContext: require("react").createContext({
@@ -14,12 +15,12 @@ jest.mock("react-i18next", () => ({
 }));
 jest.mock("../../hooks/useColleagues", () => ({
     useAssistant: () => ({}),
-    useColleagues: () => ({
+    useColleagues: jest.fn(() => ({
         data: [
             { id: "personal", name: "Concierge", kind: "personal" },
             { id: "rowan", name: "Rowan", kind: "colleague" },
         ],
-    }),
+    })),
 }));
 
 it.each([null, "personal"])(
@@ -42,6 +43,21 @@ it("assigns an explicit personal entity when switching from a colleague", () => 
     expect(onChange).toHaveBeenCalledWith("personal");
 });
 
+it("keeps search available when a large directory narrows to one match", () => {
+    useColleagues.mockReturnValueOnce({
+        data: Array.from({ length: 9 }, (_, i) => ({
+            id: `assistant-${i}`,
+            name: `Assistant ${i}`,
+        })),
+    });
+    const { rerender } = render(<ColleagueSelect onChange={() => {}} />);
+    fireEvent.change(screen.getByRole("searchbox"), {
+        target: { value: "Rowan" },
+    });
+    rerender(<ColleagueSelect onChange={() => {}} />);
+    expect(screen.getByRole("searchbox")).toHaveValue("Rowan");
+});
+
 it("keeps each assignment label associated with its select rather than search", () => {
     render(
         <>
@@ -59,6 +75,6 @@ it("keeps each assignment label associated with its select rather than search", 
         expect(selects[index]).toHaveFocus();
     });
     expect(
-        screen.getAllByRole("searchbox", { name: "assistantDirectory.search" }),
-    ).toHaveLength(2);
+        screen.queryByRole("searchbox", { name: "assistantDirectory.search" }),
+    ).not.toBeInTheDocument();
 });

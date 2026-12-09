@@ -1,3 +1,8 @@
+export const VIDEO_REFERENCE_ROLE = "video_reference";
+export function isFullVideoRole(role) {
+    return role === "extend" || role === VIDEO_REFERENCE_ROLE;
+}
+
 export const VIDEO_FRAME_REFERENCE_ROLES = ["start_frame", "end_frame"];
 
 function normalizeBlobPath(value) {

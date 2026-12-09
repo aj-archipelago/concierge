@@ -1,6 +1,6 @@
 import { assistantChatContext } from "../../../utils/assistant-progress.mjs";
 import { issueAgentToolsToken } from "../../../utils/agent-tool-capabilities.mjs";
-import { requireColleague } from "../../../utils/colleagues.js";
+import { createColleagueReader } from "../../../utils/colleague-read-scope.mjs";
 import { questionContext } from "../../../utils/assistant-coordination.mjs";
 import { NextResponse } from "next/server";
 import Chat from "../../../models/chat.mjs";
@@ -26,6 +26,7 @@ import {
 import { appendChatMessage } from "../../message-store.js";
 import { buildModelPayloadFromStoredPayload } from "../../../../../src/utils/assistantInlinePayload";
 import { buildMcpAgentConfigForUser } from "../../../utils/mcp-agent-config";
+import { filterLocalCompanionMcpConfig } from "../../../utils/companion";
 import { resolveChatEntitySelection } from "../../_lib/resolveChatEntitySelection";
 
 export const dynamic = "force-dynamic";
@@ -94,6 +95,16 @@ async function clearChatLoading(chatId) {
  * - No reconnection support - if client wants to reconnect, they wait for completion and refresh
  */
 export async function POST(req, { params }) {
+    const preparationStartedAt = performance.now();
+    const preparationStages = {};
+    const measure = async (name, work) => {
+        const started = performance.now();
+        try {
+            return await work();
+        } finally {
+            preparationStages[name] = performance.now() - started;
+        }
+    };
     params = await params;
     const { id } = params;
     if (!id) {
@@ -108,7 +119,9 @@ export async function POST(req, { params }) {
     let currentUser = null;
 
     try {
-        currentUser = await getCurrentUser(false);
+        currentUser = await measure("authentication", () =>
+            getCurrentUser(false),
+        );
         let body;
         try {
             body = await req.json();
@@ -149,7 +162,9 @@ export async function POST(req, { params }) {
             );
         }
 
-        const loaded = await getChatForOwnerWrite(id, currentUser._id);
+        const loaded = await measure("chatAccess", () =>
+            getChatForOwnerWrite(id, currentUser._id),
+        );
         if (!loaded.ok) {
             return NextResponse.json(
                 { error: loaded.error },
@@ -184,19 +199,27 @@ export async function POST(req, { params }) {
         // (matches client behavior which starts thinking when streaming begins)
         accumulator.thinkingStartTime = Date.now();
         accumulator.isThinking = true;
-        const graphqlClient = getClient();
-
-        const resolvedEntitySelection = await resolveChatEntitySelection({
-            graphqlClient,
-            currentUser,
-            requestedEntityId: entityId,
-            persistedEntityId: chat.selectedEntityId,
-            getEntitiesQuery: QUERIES.SYS_GET_ENTITIES,
+        const readColleague = createColleagueReader(currentUser);
+        const graphqlClient = getClient(undefined, undefined, {
+            principal: currentUser,
+            readColleague,
         });
-        const finalEntityId = resolvedEntitySelection.entityId || "";
-        const entityOptions = finalEntityId
-            ? await requireColleague(currentUser, finalEntityId).catch(
-                  (error) => {
+
+        const entityPreparation = measure("entitySelection", () =>
+            resolveChatEntitySelection({
+                graphqlClient,
+                currentUser,
+                requestedEntityId: entityId,
+                persistedEntityId: chat.selectedEntityId,
+                getEntitiesQuery: QUERIES.SYS_GET_ENTITIES,
+                loadEntity: readColleague,
+            }),
+        ).then(async (resolvedEntitySelection) => {
+            const finalEntityId = resolvedEntitySelection.entityId || "";
+            const entityOptions = finalEntityId
+                ? await measure("entityOptions", () =>
+                      readColleague(finalEntityId),
+                  ).catch((error) => {
                       // Legacy chats can still target the deployment default,
                       // which is deliberately absent from assistant management.
                       // Cortex validates that target before executing the chat.
@@ -206,30 +229,89 @@ export async function POST(req, { params }) {
                       )
                           return null;
                       throw error;
-                  },
-              )
-            : null;
+                  })
+                : null;
 
-        if (
-            (chat.selectedEntityId || "") !==
-            (resolvedEntitySelection.persistedEntityId || "")
-        ) {
-            await Chat.findOneAndUpdate(
-                { _id: chatId },
-                {
-                    selectedEntityId:
-                        resolvedEntitySelection.persistedEntityId || "",
-                },
-            ).catch((error) => {
-                console.error(
-                    `[SSE Stream] Error repairing selectedEntityId for chat ${chatId}:`,
-                    error,
-                );
-            });
-            chat.selectedEntityId =
-                resolvedEntitySelection.persistedEntityId || "";
-        }
+            if (
+                (chat.selectedEntityId || "") !==
+                (resolvedEntitySelection.persistedEntityId || "")
+            ) {
+                await Chat.findOneAndUpdate(
+                    { _id: chatId },
+                    {
+                        selectedEntityId:
+                            resolvedEntitySelection.persistedEntityId || "",
+                    },
+                ).catch((error) => {
+                    console.error(
+                        `[SSE Stream] Error repairing selectedEntityId for chat ${chatId}:`,
+                        error,
+                    );
+                });
+                chat.selectedEntityId =
+                    resolvedEntitySelection.persistedEntityId || "";
+            }
 
+            // All depend on the validated entity, but not on one another.
+            const [taskQuestion, liveTasks, agentToolsToken] =
+                await Promise.all([
+                    measure("questions", () =>
+                        questionContext(currentUser, chat, finalEntityId),
+                    ),
+                    measure("tasks", () =>
+                        assistantChatContext(currentUser, chat, finalEntityId),
+                    ),
+                    measure("capability", () =>
+                        issueAgentToolsToken(
+                            currentUser,
+                            entityOptions?.id || currentUser.personalEntityId,
+                            undefined,
+                            {
+                                chatId,
+                                sourceMessage:
+                                    (typeof body.sourceMessage === "string" &&
+                                        /^[a-zA-Z0-9:+.-]{1,80}$/.test(
+                                            body.sourceMessage,
+                                        ) &&
+                                        body.sourceMessage) ||
+                                    chat.lastMessageSequence ||
+                                    chat.lastMessageAt?.getTime?.(),
+                                locale: req.cookies?.get("i18next")?.value,
+                            },
+                        ),
+                    ),
+                ]);
+            return {
+                finalEntityId,
+                entityOptions,
+                taskQuestion,
+                liveTasks,
+                agentToolsToken,
+            };
+        });
+        // Task receipts require a validated entity, but do not depend on MCP.
+        const [
+            {
+                finalEntityId,
+                entityOptions,
+                taskQuestion,
+                liveTasks,
+                agentToolsToken,
+            },
+            { mcpConfig: rawMcpConfig, mcpAvailableServers },
+        ] = await Promise.all([
+            entityPreparation,
+            measure("mcp", () =>
+                buildMcpAgentConfigForUser(currentUser, {
+                    logPrefix: "[MCP:stream]",
+                }),
+            ),
+        ]);
+        const mcpConfig = await filterLocalCompanionMcpConfig(
+            rawMcpConfig,
+            currentUser,
+            entityOptions || (finalEntityId ? { id: finalEntityId } : null),
+        );
         const fileAccessPlan = buildFileAccessPlan({
             userContextId: currentUser?.contextId || null,
             userContextKey: currentUser?.contextKey || null,
@@ -240,33 +322,17 @@ export async function POST(req, { params }) {
             userContextId: currentUser?.contextId || null,
             userContextKey: currentUser?.contextKey || null,
         });
-
-        const { mcpConfig, mcpAvailableServers } =
-            await buildMcpAgentConfigForUser(currentUser, {
-                logPrefix: "[MCP:stream]",
-            });
-
-        // Make sys_entity_agent query to get subscriptionId
-        const taskQuestion = await questionContext(
-            currentUser,
-            chat,
-            finalEntityId,
-        );
-        const liveTasks = await assistantChatContext(
-            currentUser,
-            chat,
-            finalEntityId,
-        );
         const taskContext = [taskQuestion, liveTasks]
             .filter(Boolean)
             .join("\n\n");
+        const preparationMs = performance.now() - preparationStartedAt;
         const queryResult = await graphqlClient.query({
             query: QUERIES.SYS_ENTITY_AGENT,
             variables: {
                 chatHistory: taskContext
                     ? [
-                          { role: "system", content: taskContext },
                           ...sanitizedConversation,
+                          { role: "system", content: taskContext },
                       ]
                     : sanitizedConversation,
                 fileAccessPlan,
@@ -286,12 +352,7 @@ export async function POST(req, { params }) {
                     config.cortex.defaultChatModel,
                 userInfo,
                 clientSideTools: clientSideTools || null,
-                agentToolsToken: await issueAgentToolsToken(
-                    currentUser,
-                    entityOptions?.id || currentUser.personalEntityId,
-                    undefined,
-                    { chatId },
-                ),
+                agentToolsToken,
                 mcpConfig,
                 mcpAvailableServers,
             },
@@ -299,6 +360,20 @@ export async function POST(req, { params }) {
         });
 
         const subscriptionId = queryResult.data?.sys_entity_agent?.result;
+        if (
+            process.env.CORTEX_LATENCY_TRACE === "true" ||
+            process.env.CORTEX_LATENCY_TRACE === "1"
+        ) {
+            console.info(
+                JSON.stringify({
+                    event: "chat_preparation",
+                    requestId: subscriptionId,
+                    preparationMs,
+                    preparationStages,
+                    dispatchMs: performance.now() - preparationStartedAt,
+                }),
+            );
+        }
         if (!subscriptionId) {
             // Clear loading state if it was set (shouldn't be set yet, but be safe)
             if (loadingWasSet) {
@@ -540,6 +615,8 @@ export async function POST(req, { params }) {
         return new Response(stream, {
             headers: {
                 "Content-Type": "text/event-stream",
+                "X-Cortex-Request-Id": subscriptionId,
+                "Server-Timing": `preparation;dur=${preparationMs.toFixed(1)}`,
                 "Cache-Control": "no-cache",
                 Connection: "keep-alive",
             },

@@ -21,6 +21,8 @@ export default function PrivateAppletPage() {
         queryKey: ["privateAppletRuntime", id],
         queryFn: () => fetchPrivateAppletRuntime(id),
         enabled: !!id,
+        staleTime: 0,
+        refetchOnWindowFocus: true,
     });
 
     return (
@@ -28,6 +30,7 @@ export default function PrivateAppletPage() {
             key={query.data?.applet?._id || id}
             applet={query.data?.applet}
             app={query.data?.app}
+            meta={query.data?.meta}
             isLoading={query.isLoading}
             error={query.error}
         />

@@ -7,6 +7,7 @@ import { useTask } from "../../../app/queries/notifications";
 import { LanguageContext } from "../../contexts/LanguageProvider";
 import { getDownloadUrl } from "../../utils/fileDownloadUtils";
 import { getFilename } from "../../utils/mediaUtils";
+import { describeMediaGenerationError } from "../../utils/mediaGenerationErrors";
 import MediaCard from "./MediaCard";
 import MediaPlayback from "../common/MediaPlayback";
 
@@ -56,6 +57,26 @@ function MediaTaskCard({ receipt, onLoad }) {
         : `chat.media.${status}`;
     const Icon =
         failed || unavailable ? AlertCircle : completed ? ImageIcon : Loader2;
+
+    let helpText = t(
+        failed
+            ? "chat.media.stopped"
+            : unavailable
+              ? "chat.media.unavailableHelp"
+              : "chat.media.updatesHere",
+    );
+    if (status === "failed") {
+        const explanation = describeMediaGenerationError(
+            { ...task, type: receipt.type, model: receipt.model },
+            t,
+        );
+        // Only these classifications provide localized, application-owned text.
+        if (
+            ["moderation", "timeout", "unavailable"].includes(explanation.kind)
+        ) {
+            helpText = explanation.message;
+        }
+    }
 
     return (
         <section className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-900/40">
@@ -109,15 +130,7 @@ function MediaTaskCard({ receipt, onLoad }) {
                 </div>
             ) : (
                 <div className="flex min-h-[160px] flex-col items-center justify-center gap-3 px-4 pb-4 text-center text-sm text-gray-500 dark:text-gray-400">
-                    <p>
-                        {t(
-                            failed
-                                ? "chat.media.stopped"
-                                : unavailable
-                                  ? "chat.media.unavailableHelp"
-                                  : "chat.media.updatesHere",
-                        )}
-                    </p>
+                    <p>{helpText}</p>
                     {isError && (
                         <button
                             type="button"

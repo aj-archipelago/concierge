@@ -1,3 +1,4 @@
+import { DEFAULT_CHAT_MODEL } from "../../../src/utils/constants.js";
 // Shared by Next routes and the native Node worker. Use the existing Cortex
 // service endpoint; callers supply user context only from authenticated records.
 export async function colleagueRequest(operation, variables = {}) {
@@ -50,9 +51,7 @@ export function withEntityDefaults(entity, user) {
     return {
         ...entity,
         model:
-            entity.model ||
-            (personal && user.agentModel) ||
-            "cortex-agent-chat",
+            entity.model || (personal && user.agentModel) || DEFAULT_CHAT_MODEL,
         reasoningEffort:
             entity.reasoningEffort ||
             (personal && user.reasoningEffort) ||
@@ -60,6 +59,7 @@ export function withEntityDefaults(entity, user) {
         memoryLearning:
             entity.memoryLearning ??
             (personal ? (user.aiMemorySelfModify ?? true) : true),
+        autoDelegate: entity.autoDelegate ?? true,
     };
 }
 export async function searchColleagues(user, options = {}) {

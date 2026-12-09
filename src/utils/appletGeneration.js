@@ -1,5 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import {
+    closeCanvasTab,
+    closeCanvasTabForChat,
     incrementFileBrowserRefresh,
     openCanvas,
     openCanvasForChat,
@@ -17,6 +19,20 @@ export { injectAppletIdMeta, injectAppletMetaTags } from "./appletHtmlUtils";
 
 const GENERATING_APPLET_TITLE = "Generating applet...";
 const inFlightAppletGenerations = new Map();
+const activeAppletAbortControllers = new Map();
+
+export function hasActiveAppletGeneration(tabId) {
+    return Boolean(tabId && activeAppletAbortControllers.has(tabId));
+}
+
+export function cancelAppletGeneration(tabId) {
+    if (!tabId) return false;
+    const controller = activeAppletAbortControllers.get(tabId);
+    if (!controller) return false;
+    activeAppletAbortControllers.delete(tabId);
+    controller.abort();
+    return true;
+}
 
 const LEADING_VERBS = new Set([
     "a",
@@ -276,7 +292,7 @@ export async function registerCanvasAppletFromWorkspaceFile({
     };
 }
 
-async function readAppletStream(response, onChunk) {
+async function readAppletStream(response, onChunk, onStatus) {
     const reader = response.body?.getReader?.();
     if (!reader) {
         throw new Error("Applet generation stream was unavailable");
@@ -309,7 +325,9 @@ async function readAppletStream(response, onChunk) {
             }
 
             const { event, data } = payload || {};
-            if (event === "data" && data?.chunk) {
+            if (event === "status" && data) {
+                onStatus?.(data);
+            } else if (event === "data" && data?.chunk) {
                 accumulated += data.chunk;
                 onChunk?.(accumulated);
             } else if (event === "complete" && data?.html) {
@@ -378,7 +396,18 @@ export function launchAppletGeneration({
         chatId
             ? updateCanvasTabForChat({ chatId, tabId, content })
             : updateCanvasTab({ tabId, content });
+    const closeCanvasTabAction = () =>
+        chatId
+            ? closeCanvasTabForChat({ chatId, tabId })
+            : closeCanvasTab(tabId);
 
+    const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (controller) {
+        activeAppletAbortControllers.set(tabId, controller);
+    }
+
+    const startedAt = Date.now();
     dispatch(
         openCanvasAction({
             tabId,
@@ -387,6 +416,10 @@ export function launchAppletGeneration({
             filename,
             htmlContent: "",
             htmlStatus: "generating",
+            htmlPrompt: trimmedPrompt,
+            htmlStage: "generating",
+            htmlPlan: "",
+            htmlStartedAt: startedAt,
         }),
     );
 
@@ -395,6 +428,7 @@ export function launchAppletGeneration({
             const response = await fetch("/api/generate-applet", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
+                ...(controller ? { signal: controller.signal } : {}),
                 body: JSON.stringify({
                     prompt: trimmedPrompt,
                 }),
@@ -411,8 +445,22 @@ export function launchAppletGeneration({
                         updateCanvasTabAction({
                             htmlContent,
                             htmlStatus: "generating",
+                            htmlStage: "generating",
                         }),
                     );
+                },
+                (statusData) => {
+                    const patch = {};
+                    if (statusData?.stage) patch.htmlStage = statusData.stage;
+                    if (
+                        typeof statusData?.plan === "string" &&
+                        statusData.plan.trim()
+                    ) {
+                        patch.htmlPlan = statusData.plan.trim();
+                    }
+                    if (Object.keys(patch).length > 0) {
+                        dispatch(updateCanvasTabAction(patch));
+                    }
                 },
             );
 
@@ -420,7 +468,8 @@ export function launchAppletGeneration({
             dispatch(
                 updateCanvasTabAction({
                     htmlContent: taggedHtml,
-                    htmlStatus: null,
+                    htmlStatus: userContextId ? "generating" : null,
+                    htmlStage: userContextId ? "saving" : null,
                     htmlError: null,
                     title: filename,
                     filename,
@@ -507,6 +556,8 @@ export function launchAppletGeneration({
                                 title: result.filename,
                                 url: effectiveUpload.url,
                                 htmlContent: registeredHtml,
+                                htmlStatus: null,
+                                htmlStage: null,
                                 workspacePath: result.workspacePath,
                             }),
                         );
@@ -526,6 +577,8 @@ export function launchAppletGeneration({
                         updateCanvasTabAction({
                             appletId: result.appletId,
                             url: result.url,
+                            htmlStatus: null,
+                            htmlStage: null,
                             workspacePath: result.workspacePath,
                             blobPath: result.blobPath,
                         }),
@@ -540,6 +593,20 @@ export function launchAppletGeneration({
             onSuccess?.(result);
             return result;
         } catch (error) {
+            if (error?.name === "AbortError" || controller?.signal?.aborted) {
+                dispatch(closeCanvasTabAction());
+                return {
+                    tabId,
+                    appletId: null,
+                    agentContext: null,
+                    appletName,
+                    filename,
+                    html: "",
+                    saved: false,
+                    cancelled: true,
+                    workspacePath: null,
+                };
+            }
             const message = error?.message || "Applet generation failed";
             dispatch(
                 updateCanvasTabAction({
@@ -550,6 +617,9 @@ export function launchAppletGeneration({
             onError?.(error, { tabId, appletName, filename });
             throw error;
         } finally {
+            if (activeAppletAbortControllers.get(tabId) === controller) {
+                activeAppletAbortControllers.delete(tabId);
+            }
             onSettled?.();
         }
     })();

@@ -117,7 +117,10 @@ export async function describeTeamViews(user, roots, { detail = false } = {}) {
                     request: text(m.payload?.message, detail ? 12000 : 240),
                     result: detail
                         ? result
-                        : result && { outcome: result.outcome },
+                        : result && {
+                              outcome: result.outcome,
+                              summary: text(result.summary, 240),
+                          },
                     ...(detail
                         ? {
                               checkpoint: text(m.payload?.checkpoint),
@@ -138,6 +141,10 @@ export async function describeTeamViews(user, roots, { detail = false } = {}) {
             currentStep: text(team.currentStep, 240),
             state: team.state,
             taskStatus: root.status,
+            resultSummary:
+                root.status === "completed"
+                    ? text(team.result?.summary, 240)
+                    : "",
             activityStale: !!root.activityStale,
             statusText: text(root.statusText, 600),
             coordinatorId: team.coordinatorId,
@@ -152,6 +159,13 @@ export async function describeTeamViews(user, roots, { detail = false } = {}) {
             chatId: privateIds.has(id(root.invokedFrom?.chatId))
                 ? id(root.invokedFrom.chatId)
                 : null,
+            downloads:
+                root.status === "completed" && team.state === "completed"
+                    ? (team.result?.artifacts || []).map((a, index) => ({
+                          name: a.path.split("/").at(-1),
+                          url: `/api/assistant-teams/${root._id}/artifacts/${index}`,
+                      }))
+                    : [],
             ...(detail
                 ? {
                       goal: text(team.goal),
@@ -166,16 +180,6 @@ export async function describeTeamViews(user, roots, { detail = false } = {}) {
                       })),
                       result: handback(team.result),
                       error: text(root.error, 2000),
-                      downloads:
-                          root.status === "completed" &&
-                          team.state === "completed"
-                              ? (team.result?.artifacts || []).map(
-                                    (a, index) => ({
-                                        name: a.path.split("/").at(-1),
-                                        url: `/api/assistant-teams/${root._id}/artifacts/${index}`,
-                                    }),
-                                )
-                              : [],
                   }
                 : {}),
         };

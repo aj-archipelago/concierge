@@ -189,6 +189,9 @@ export default function Applets({ scope = "all" }) {
                           type: "canvas",
                           source: "canvas",
                           canDelete: applet.isOwner !== false,
+                          canEdit:
+                              applet.isOwner === true ||
+                              applet.shareRole === "editor",
                           isShared: Boolean(applet.isShared),
                           isSharedOut:
                               applet.isSharedOut === undefined

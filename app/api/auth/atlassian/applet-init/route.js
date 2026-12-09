@@ -5,6 +5,7 @@ import {
     normalizeAtlassianMcpRedirectUri,
 } from "../../../utils/mcpRedirectUri";
 import crypto from "crypto";
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -60,11 +61,13 @@ export async function POST(request) {
             );
         }
 
-        const clientId = process.env.NEXT_PUBLIC_ATLASSIAN_CLIENT_ID;
-        if (!clientId) {
+        const {
+            values: { clientId, clientSecret },
+        } = await requireConnectorEnabled("atlassian");
+        if (!clientId || !clientSecret) {
             return NextResponse.json(
                 { error: "Atlassian OAuth is not configured" },
-                { status: 500 },
+                { status: 503 },
             );
         }
 
@@ -98,7 +101,7 @@ export async function POST(request) {
         console.error("Applet Atlassian OAuth init error:", err);
         return NextResponse.json(
             { error: err.message || "Init failed" },
-            { status: 500 },
+            { status: err.status || 500 },
         );
     }
 }

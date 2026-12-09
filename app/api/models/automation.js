@@ -4,9 +4,10 @@ const automationScheduleSchema = new mongoose.Schema(
     {
         frequency: {
             type: String,
-            enum: ["manual", "hourly", "daily", "weekly", "files"],
+            enum: ["manual", "hourly", "daily", "weekly", "files", "once"],
             default: "manual",
         },
+        runAt: { type: Date, default: null },
         watchPath: { type: String, default: "" },
         interval: {
             type: Number,
@@ -115,6 +116,7 @@ const automationSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.Mixed,
             default: null,
         },
+        outputInstructions: { type: String, default: "", maxlength: 8000 },
         producesHtml: {
             type: Boolean,
             default: false,
@@ -156,6 +158,7 @@ const automationSchema = new mongoose.Schema(
             type: Date,
             default: null,
         },
+        timeoutBackoffUntil: Date,
         lastEnqueuedAt: {
             type: Date,
             default: null,

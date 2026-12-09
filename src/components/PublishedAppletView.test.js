@@ -21,6 +21,10 @@ jest.mock("next/navigation", () => ({
     useSearchParams: jest.fn(() => new URLSearchParams("")),
 }));
 
+jest.mock("@tanstack/react-query", () => ({
+    useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
+
 jest.mock("react-redux", () => ({
     useDispatch: jest.fn(() => jest.fn()),
 }));
@@ -44,7 +48,7 @@ jest.mock("@/src/utils/openCanvasApplet", () => ({
 }));
 
 describe("PublishedAppletView", () => {
-    const renderView = () =>
+    const renderView = (meta = { canAdminCopy: true }) =>
         render(
             <PublishedAppletView
                 applet={{
@@ -52,7 +56,7 @@ describe("PublishedAppletView", () => {
                     publishedHtml: "<main>Published applet</main>",
                 }}
                 app={{ _id: "app-1" }}
-                meta={{ canAdminCopy: true }}
+                meta={meta}
                 isLoading={false}
                 error={null}
             />,
@@ -97,6 +101,33 @@ describe("PublishedAppletView", () => {
             screen.queryByRole("button", { name: "Add to my apps" }),
         ).not.toBeInTheDocument();
         expect(screen.getByTestId("output-sandbox")).toBeInTheDocument();
+    });
+
+    it.each([{ isOwner: true }, { canEdit: true }])(
+        "shows app discussion to owners and editors %j",
+        (meta) => {
+            renderView(meta);
+            expect(
+                screen.getByRole("button", { name: "Discuss with agent" }),
+            ).toBeInTheDocument();
+        },
+    );
+
+    it("does not let admin copy permission imply edit permission", () => {
+        renderView({ canAdminCopy: true, canEdit: false });
+        expect(
+            screen.queryByRole("button", { name: "Discuss with agent" }),
+        ).not.toBeInTheDocument();
+    });
+
+    it("keeps owned app embeds free of discussion controls", () => {
+        require("next/navigation").useSearchParams.mockReturnValue(
+            new URLSearchParams("embed=true"),
+        );
+        renderView({ isOwner: true, canEdit: true });
+        expect(
+            screen.queryByRole("button", { name: "Discuss with agent" }),
+        ).not.toBeInTheDocument();
     });
 });
 

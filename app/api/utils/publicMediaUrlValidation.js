@@ -112,8 +112,9 @@ function parseIpv6Hextet(value) {
     return parsed;
 }
 
-function lookupHostWithTimeout(hostname) {
+function lookupHostWithTimeout(hostname, signal) {
     let timeoutId;
+    let onAbort;
     const timeout = new Promise((_, reject) => {
         timeoutId = setTimeout(
             () => reject(new Error("DNS lookup timed out")),
@@ -128,7 +129,22 @@ function lookupHostWithTimeout(hostname) {
             verbatim: true,
         }),
         timeout,
-    ]).finally(() => clearTimeout(timeoutId));
+        ...(signal
+            ? [
+                  new Promise((_, reject) => {
+                      onAbort = () => reject(new Error("URL probe canceled"));
+                      if (signal.aborted) onAbort();
+                      else
+                          signal.addEventListener("abort", onAbort, {
+                              once: true,
+                          });
+                  }),
+              ]
+            : []),
+    ]).finally(() => {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener("abort", onAbort);
+    });
 }
 
 function isBlockedAddress(address) {
@@ -139,7 +155,7 @@ function isBlockedAddress(address) {
     return false;
 }
 
-async function resolvePublicAddresses(hostname) {
+async function resolvePublicAddresses(hostname, signal) {
     const host = normalizeHostname(hostname);
     const family = isIP(host);
 
@@ -149,7 +165,7 @@ async function resolvePublicAddresses(hostname) {
 
     let addresses;
     try {
-        addresses = await lookupHostWithTimeout(host);
+        addresses = await lookupHostWithTimeout(host, signal);
     } catch {
         return null;
     }
@@ -174,7 +190,7 @@ function isBlockedHostname(hostname) {
     return isBlockedAddress(host);
 }
 
-async function validateParsedPublicUrl(parsed) {
+async function validateParsedPublicUrl(parsed, signal) {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         return null;
     }
@@ -187,7 +203,7 @@ async function validateParsedPublicUrl(parsed) {
         return null;
     }
 
-    const addresses = await resolvePublicAddresses(hostname);
+    const addresses = await resolvePublicAddresses(hostname, signal);
     if (!addresses) {
         return null;
     }
@@ -195,7 +211,7 @@ async function validateParsedPublicUrl(parsed) {
     return { parsed, addresses };
 }
 
-function requestRedirectTarget(parsed, address) {
+function requestRedirectTarget(parsed, address, signal) {
     return new Promise((resolve, reject) => {
         const request =
             parsed.protocol === "https:" ? httpsRequest : httpRequest;
@@ -206,20 +222,33 @@ function requestRedirectTarget(parsed, address) {
                 port: parsed.port,
                 path: `${parsed.pathname}${parsed.search}`,
                 method: "GET",
+                signal,
                 headers: {
                     Range: "bytes=0-0",
                     "User-Agent": "Concierge media URL validator",
                 },
-                lookup: (_hostname, _options, callback) => {
-                    callback(null, address.address, address.family);
+                lookup: (_hostname, options, callback) => {
+                    if (options?.all) callback(null, [address]);
+                    else callback(null, address.address, address.family);
                 },
             },
             (res) => {
                 const statusCode = res.statusCode || 0;
                 const location = res.headers?.location || null;
-                res.resume?.();
                 res.destroy?.();
-                resolve({ statusCode, location });
+                resolve({
+                    statusCode,
+                    location,
+                    sizeBytes:
+                        statusCode === 206
+                            ? Number(
+                                  /^bytes 0-0\/(\d+)$/i.exec(
+                                      res.headers?.["content-range"] || "",
+                                  )?.[1],
+                              )
+                            : Number(res.headers?.["content-length"]),
+                    contentType: res.headers?.["content-type"] || "",
+                });
             },
         );
 
@@ -309,3 +338,156 @@ export async function validatePublicMediaUrl(url, options = {}) {
 }
 
 export { PUBLIC_MEDIA_URL_ERROR };
+
+// Probe headers only, with each redirect and DNS answer checked before connecting.
+// Signed query strings remain opaque and are never logged or re-encoded.
+export async function probePublicMediaUrl(
+    url,
+    { signal: callerSignal, includeSize = false } = {},
+) {
+    if (typeof url !== "string" || !url.trim() || url.length > 16384)
+        return invalid();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    timeout.unref?.();
+    const onAbort = () => controller.abort();
+    callerSignal?.addEventListener("abort", onAbort, { once: true });
+    if (callerSignal?.aborted) controller.abort();
+    const { signal } = controller;
+    try {
+        let current = new URL(url.trim());
+        for (let count = 0; count <= MAX_REDIRECTS; count++) {
+            if (
+                signal.aborted ||
+                current.username ||
+                current.password ||
+                current.toString().length > 16384 ||
+                (current.port && !["80", "443"].includes(current.port))
+            )
+                return invalid();
+            const validation = await validateParsedPublicUrl(current, signal);
+            if (!validation || signal.aborted) return invalid();
+            const response = await requestRedirectTarget(
+                current,
+                validation.addresses[0],
+                signal,
+            );
+            if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
+                if (!response.location || count === MAX_REDIRECTS)
+                    return invalid();
+                const next = new URL(response.location, current);
+                if (current.protocol === "https:" && next.protocol !== "https:")
+                    return invalid();
+                current = next;
+                continue;
+            }
+            const contentType = response.contentType
+                .split(";")[0]
+                .trim()
+                .toLowerCase();
+            const mediaType = /^(audio|video)\//.test(contentType);
+            const binaryMedia =
+                contentType === "application/octet-stream" &&
+                /\.(mp4|mov|m4v|webm|mkv|avi|mpeg|mpg|mp3|m4a|wav|aac|ogg|oga|flac)$/i.test(
+                    current.pathname,
+                );
+            if (
+                ![200, 206].includes(response.statusCode) ||
+                (!mediaType && !binaryMedia)
+            )
+                return invalid();
+            return {
+                ok: true,
+                url: current.toString(),
+                contentType,
+                ...(includeSize &&
+                Number.isSafeInteger(response.sizeBytes) &&
+                response.sizeBytes > 0
+                    ? { sizeBytes: response.sizeBytes }
+                    : {}),
+            };
+        }
+        return invalid();
+    } catch {
+        return invalid();
+    } finally {
+        clearTimeout(timeout);
+        callerSignal?.removeEventListener("abort", onAbort);
+    }
+}
+
+// Fetch bytes using the validated DNS address, so validation and retrieval
+// cannot resolve to different hosts. Redirects never inherit this approval.
+export async function fetchPublicFileBytes(
+    url,
+    { maxBytes = 25 * 1024 * 1024, range, signal } = {},
+) {
+    let parsed;
+    try {
+        parsed = new URL(url);
+    } catch {
+        throw new Error("file_source_invalid");
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password)
+        throw new Error("file_source_invalid");
+    const checked = await validateParsedPublicUrl(parsed, signal);
+    if (!checked) throw new Error("file_source_invalid");
+    const address = checked.addresses[0];
+    return new Promise((resolve, reject) => {
+        const req = httpsRequest(
+            {
+                hostname: parsed.hostname,
+                port: parsed.port,
+                path: `${parsed.pathname}${parsed.search}`,
+                method: "GET",
+                headers: {
+                    "User-Agent": range
+                        ? "Concierge media URL validator"
+                        : "Concierge/4.1 (Google Drive file transfer)",
+                    ...(range
+                        ? { Range: `bytes=${range.start}-${range.end - 1}` }
+                        : {}),
+                },
+                signal: signal || AbortSignal.timeout(30000),
+                lookup: (_hostname, options, callback) => {
+                    if (options?.all) callback(null, [address]);
+                    else callback(null, address.address, address.family);
+                },
+            },
+            (res) => {
+                const fail = (code) => {
+                    res.destroy();
+                    reject(new Error(code));
+                };
+                if (range) {
+                    const expected = `bytes ${range.start}-${range.end - 1}/${range.size}`;
+                    if (
+                        res.statusCode !== 206 ||
+                        res.headers["content-range"] !== expected
+                    )
+                        return fail("file_range_unavailable");
+                } else if (res.statusCode !== 200)
+                    return fail("file_source_unavailable");
+                if (Number(res.headers["content-length"]) > maxBytes)
+                    return fail("file_source_too_large");
+                let size = 0;
+                const chunks = [];
+                res.on("data", (chunk) => {
+                    size += chunk.length;
+                    if (size > maxBytes) return fail("file_source_too_large");
+                    chunks.push(chunk);
+                });
+                res.on("error", () =>
+                    reject(new Error("file_source_unavailable")),
+                );
+                res.on("end", () => {
+                    if (range && size !== range.end - range.start)
+                        return reject(new Error("file_range_unavailable"));
+                    resolve(Buffer.concat(chunks));
+                });
+            },
+        );
+        req.on("error", () => reject(new Error("file_source_unavailable")));
+        req.end();
+    });
+}

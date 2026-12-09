@@ -1,5 +1,5 @@
 "use client";
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -12,8 +12,14 @@ import {
     isTeamActive,
 } from "../../utils/assistantTeamStatus";
 import TeamWisps from "./TeamWisps";
+import TeamJobControls from "./TeamJobControls";
+import TeamConversationButton from "./TeamConversationButton";
 
-export default function ChatTeamActivity({ chatId, enabled = true }) {
+export default function ChatTeamActivity({
+    chatId,
+    enabled = true,
+    onPreview,
+}) {
     const { t } = useTranslation();
     const { direction } = useContext(LanguageContext);
     const [selection, setSelection] = useState(null);
@@ -31,15 +37,49 @@ export default function ChatTeamActivity({ chatId, enabled = true }) {
         ],
         limit: 100,
     });
-    if (!enabled || [401, 403, 404].includes(query.error?.response?.status))
-        return null;
+
     const teams = query.data?.pages?.flatMap((page) => page.teams) || [];
     const team =
         (selection?.chatId === chatId &&
             teams.find((t) => t.teamId === selection.teamId)) ||
-        teams.find((t) => teamState(t) === "needs_answer") ||
-        teams.find(isTeamActive) ||
         teams[0];
+    const latest = teams[0];
+    const firstHtml = latest?.downloads?.find((file) =>
+        /\.html?$/i.test(file.name),
+    );
+    const lastOpened = useRef(null);
+    useEffect(() => {
+        if (
+            !enabled ||
+            !onPreview ||
+            query.isError ||
+            query.hasPreviousPage ||
+            !firstHtml ||
+            latest?.chatId !== chatId ||
+            latest.taskStatus !== "completed"
+        )
+            return;
+        const key = "concierge:team-html:" + chatId;
+        if (lastOpened.current === firstHtml.url) return;
+        try {
+            if (sessionStorage.getItem(key) === firstHtml.url) return;
+            sessionStorage.setItem(key, firstHtml.url);
+        } catch {
+            /* Storage may be unavailable in a private session. */
+        }
+        lastOpened.current = firstHtml.url;
+        onPreview(firstHtml, chatId);
+    }, [
+        enabled,
+        onPreview,
+        query.isError,
+        query.hasPreviousPage,
+        firstHtml,
+        latest,
+        chatId,
+    ]);
+    if (!enabled || [401, 403, 404].includes(query.error?.response?.status))
+        return null;
     if (!team)
         return query.isError && query.error?.response?.status !== 404 ? (
             <div
@@ -64,6 +104,16 @@ export default function ChatTeamActivity({ chatId, enabled = true }) {
                 {t("assistantDirectory.previous")}
             </button>
         ) : null;
+    const state = teamState(team);
+    const lastFinding =
+        isTeamActive(team) &&
+        [...(team.assignments || [])]
+            .reverse()
+            .find(
+                (assignment) =>
+                    assignment.status === "answered" &&
+                    assignment.result?.summary,
+            )?.result.summary;
     return (
         <div className="shrink-0 space-y-1.5" dir={direction}>
             {(teams.length > 1 ||
@@ -131,19 +181,49 @@ export default function ChatTeamActivity({ chatId, enabled = true }) {
                         {team.title}
                     </span>
                     <span
-                        className="block truncate text-xs text-gray-600 dark:text-gray-400"
+                        className="block line-clamp-2 break-words text-xs text-gray-600 dark:text-gray-400"
                         role="status"
                     >
                         {query.isError
                             ? t("teams.refreshError")
                             : teamCurrentWork(team, t)}
                     </span>
+                    {lastFinding && state !== "needs_answer" && (
+                        <span className="block line-clamp-2 break-words text-xs text-gray-600 dark:text-gray-400">
+                            {t("teams.latestFinding", { finding: lastFinding })}
+                        </span>
+                    )}
                 </span>
                 <span className="hidden text-xs font-medium text-sky-700 sm:block dark:text-sky-300">
-                    {t("teams.open")}
+                    {state === "completed"
+                        ? t("teams.result")
+                        : t("teams.open")}
                 </span>
                 <ChevronRight className="h-4 w-4 shrink-0 rtl:rotate-180" />
             </Link>
+            {team.taskStatus === "failed" && !query.isError && (
+                <TeamJobControls key={team.teamId} team={team} />
+            )}
+            {state === "needs_answer" && team.chatId && (
+                <TeamConversationButton
+                    chatId={team.chatId}
+                    label={t("teams.answer")}
+                />
+            )}
+            {onPreview &&
+                team.chatId === chatId &&
+                team.downloads
+                    ?.filter((file) => /\.html?$/i.test(file.name))
+                    .map((file) => (
+                        <button
+                            key={file.url}
+                            type="button"
+                            className="min-h-10 max-w-full truncate px-2 text-start text-sm text-sky-700 underline dark:text-sky-300"
+                            onClick={() => onPreview(file, chatId)}
+                        >
+                            {t("canvas.openFile", { filename: file.name })}
+                        </button>
+                    ))}
         </div>
     );
 }

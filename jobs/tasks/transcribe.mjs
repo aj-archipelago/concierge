@@ -172,6 +172,7 @@ class TranscribeHandler extends BaseTask {
             data?.transcribe_mai_15?.result ||
             data?.transcribe_gemini_35?.result ||
             data?.transcribe_scribe_v2?.result ||
+            data?.transcribe_mai_2?.result ||
             data?.transcribe_xai_gemini?.result ||
             data?.transcribe_xai?.result;
 

@@ -26,6 +26,15 @@ export async function POST(request, { params }) {
 
         const { automation } = found;
         const body = await request.json().catch(() => ({}));
+        if (
+            body.requestId !== undefined &&
+            (typeof body.requestId !== "string" ||
+                !/^[a-z0-9-]{8,128}$/i.test(body.requestId))
+        )
+            return NextResponse.json(
+                { error: "Invalid task request ID" },
+                { status: 400 },
+            );
         const claimed = await claimAutomationDispatch(automation._id, {
             owner: automation.owner,
         });
@@ -35,21 +44,30 @@ export async function POST(request, { params }) {
                 { status: 409 },
             );
         try {
-            const activeRun = await hasActiveAutomationRun(
-                automation._id,
-                automation.owner,
-            );
-            if (activeRun && !body.force) {
-                return NextResponse.json(
-                    { error: "Automation already has a run in progress" },
-                    { status: 409 },
-                );
-            }
-
             const scheduledFor = new Date();
             const result = await createBackgroundTask({
                 userId: automation.owner,
                 type: AUTOMATION_TASK_TYPE,
+                idempotencyKey: body.requestId
+                    ? `manual:${automation._id}:${body.requestId}`
+                    : undefined,
+                // A retry of an existing receipt returns that run, including
+                // when it finished before the first response reached the client.
+                beforeCreate: async () => {
+                    if (
+                        !body.force &&
+                        (await hasActiveAutomationRun(
+                            automation._id,
+                            automation.owner,
+                        ))
+                    )
+                        throw Object.assign(
+                            new Error(
+                                "Automation already has a run in progress",
+                            ),
+                            { status: 409 },
+                        );
+                },
                 timeout: 15 * 60 * 1000,
                 metadata: {
                     automationId: automation._id.toString(),
@@ -75,6 +93,8 @@ export async function POST(request, { params }) {
             await releaseAutomationDispatch(claimed);
         }
     } catch (error) {
+        if (error.status === 409)
+            return NextResponse.json({ error: error.message }, { status: 409 });
         return handleError(error);
     }
 }

@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { getCurrentUser } from "../../../../utils/auth";
 import Task from "../../../../models/task.mjs";
 import { colleagueRequest } from "../../../../utils/colleagues.js";
+import { htmlPreviewHeaders } from "../../../../utils/html-preview";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -50,6 +51,12 @@ export async function GET(request, { params }) {
                 { status: 409 },
             );
         const filename = artifact.path.split("/").at(-1);
+        if (
+            /\.html?$/i.test(filename) &&
+            new URL(request.url).searchParams.get("preview") === "1"
+        ) {
+            return new Response(bytes, { headers: htmlPreviewHeaders() });
+        }
         return new Response(bytes, {
             headers: {
                 "Content-Type": "application/octet-stream",

@@ -90,10 +90,17 @@ it.each([
     const failed = pending.catch((error) => error);
     await jest.advanceTimersByTimeAsync(0);
     emit(observer);
+    const resumes = ["socket failure", "early completion"].includes(_name);
+    if (resumes) {
+        await jest.advanceTimersByTimeAsync(250);
+        emit(observer);
+        await jest.advanceTimersByTimeAsync(1000);
+        emit(observer);
+    }
     expect(await failed).toEqual(
         expect.objectContaining({ message: expect.stringContaining(message) }),
     );
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(resumes ? 3 : 1);
     expect(client.mutate).toHaveBeenCalledWith(
         expect.objectContaining({ variables: { requestId } }),
     );
@@ -124,11 +131,69 @@ it("does not let cancellation failure replace the original error", async () => {
     const failed = pending.catch((error) => error);
     await jest.advanceTimersByTimeAsync(0);
     observer.error(new Error("Socket closed"));
+    await jest.advanceTimersByTimeAsync(250);
+    observer.error(new Error("Socket closed"));
+    await jest.advanceTimersByTimeAsync(1000);
+    observer.error(new Error("Socket closed"));
     expect(await failed).toEqual(
         expect.objectContaining({
             message: expect.stringContaining("Socket closed"),
         }),
     );
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+it("recovers a completed result after a socket failure without starting another agent", async () => {
+    const pending = start();
+    await jest.advanceTimersByTimeAsync(0);
+    const oldObserver = observer;
+    observer.error(new Error("Socket closed"));
+    await jest.advanceTimersByTimeAsync(250);
+    oldObserver.next({
+        data: { requestProgress: { progress: 1, data: '"stale"' } },
+    });
+    observer.next({
+        data: { requestProgress: { progress: 1, data: '"replayed report"' } },
+    });
+    await expect(pending).resolves.toMatchObject({ result: "replayed report" });
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.subscribe).toHaveBeenCalledTimes(2);
+    expect(
+        client.subscribe.mock.calls.every(
+            ([options]) => options.variables.requestIds[0] === requestId,
+        ),
+    ).toBe(true);
+    expect(client.mutate).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+it("keeps the original deadline while resuming a subscription", async () => {
+    const pending = start().catch((error) => error);
+    await jest.advanceTimersByTimeAsync(299900);
+    observer.error(new Error("Socket closed"));
+    await jest.advanceTimersByTimeAsync(101);
+    expect((await pending).message).toContain("timed out");
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.subscribe).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+it("cancels during reconnect backoff without resubscribing", async () => {
+    const controller = new AbortController();
+    const pending = runDigestQuery({
+        query: "agent",
+        field: "sys_entity_agent",
+        variables: {},
+        timeoutMs: 300000,
+        logger,
+        signal: controller.signal,
+    }).catch((error) => error);
+    await jest.advanceTimersByTimeAsync(0);
+    observer.error(new Error("Socket closed"));
+    controller.abort(new Error("User cancelled"));
+    expect((await pending).message).toContain("User cancelled");
+    expect(client.subscribe).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
 });
 
@@ -201,5 +266,42 @@ it("bypasses the cache and preserves the selected model", async () => {
         }),
     );
     expect(client.mutate).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+it("releases subscriptions that close synchronously while attaching", async () => {
+    client.subscribe.mockImplementation(() => ({
+        subscribe: (handlers) => {
+            handlers.complete();
+            return { unsubscribe };
+        },
+    }));
+    const failed = start().catch((error) => error);
+    await jest.advanceTimersByTimeAsync(1250);
+    expect(await failed).toEqual(
+        expect.objectContaining({
+            message: expect.stringContaining("ended before completion"),
+        }),
+    );
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+it("bounds synchronous reconnect failures and cancels the original request", async () => {
+    const failed = start().catch((error) => error);
+    await jest.advanceTimersByTimeAsync(0);
+    client.subscribe.mockImplementation(() => {
+        throw new Error("Socket closed");
+    });
+    observer.error(new Error("Socket closed"));
+    await jest.advanceTimersByTimeAsync(1250);
+    expect(await failed).toEqual(
+        expect.objectContaining({ message: "Socket closed" }),
+    );
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.mutate).toHaveBeenCalledWith(
+        expect.objectContaining({ variables: { requestId } }),
+    );
     expect(jest.getTimerCount()).toBe(0);
 });

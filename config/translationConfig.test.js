@@ -11,10 +11,17 @@ import {
 } from "../src/components/translate/translationConfig";
 
 describe("translation model routing", () => {
-    it("keeps the legacy Gemini Flash strategy value but routes to Gemini 3.7 Flash", () => {
+    it("keeps the legacy Gemini Flash strategy value but routes to Gemini 3.8 Flash", () => {
         expect(TRANSLATION_STRATEGIES.GEMINI_3_FLASH).toBe("gemini3flash");
         expect(getTranslationModel(TRANSLATION_STRATEGIES.GEMINI_3_FLASH)).toBe(
-            "gemini-flash-37-vision",
+            "gemini-flash-38-vision",
+        );
+    });
+
+    it("keeps saved Gemini Pro selections while routing them to Argon", () => {
+        expect(normalizeTranslationStrategy("gemini31pro")).toBe("gemini31pro");
+        expect(getTranslationModel("gemini31pro")).toBe(
+            "gemini-4-argon-vision",
         );
     });
 
@@ -37,7 +44,7 @@ describe("translation model routing", () => {
         );
     });
 
-    it("keeps user-facing Gemini Flash labels on 3.7", () => {
+    it("keeps user-facing Gemini Flash labels on 3.8", () => {
         const checkedFiles = [
             "src/components/translate/Translation.js",
             "config/default/locales/en.json",
@@ -49,7 +56,7 @@ describe("translation model routing", () => {
                 path.join(process.cwd(), file),
                 "utf8",
             );
-            expect(content).toContain("Gemini 3.7 Flash");
+            expect(content).toContain("Gemini 3.8 Flash");
             expect(content).not.toContain("Gemini 3 Flash");
         }
     });

@@ -217,6 +217,11 @@ export async function POST(req) {
             // Get current user
             const user = await getCurrentUser();
 
+            if (type === "published-task-run")
+                return NextResponse.json(
+                    { error: "Use the published Task endpoint" },
+                    { status: 400 },
+                );
             let taskMetadata =
                 type === "transcribe"
                     ? { ...metadata, contextId: user.contextId }

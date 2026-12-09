@@ -73,7 +73,13 @@ async function createBackgroundTask({
     beforeCreate,
     beforeEnqueue,
     assistantRouting,
+    fileReview,
 }) {
+    if (
+        type === "file-review" &&
+        (!fileReview || !idempotencyKey || synchronous)
+    )
+        throw new Error("Use the chat file review dispatcher");
     if (type === "media-generation") assertMediaGenerationInputs(metadata);
     if (idempotencyKey && synchronous) {
         throw new Error("Idempotent tasks must use the background queue");
@@ -94,9 +100,21 @@ async function createBackgroundTask({
         type,
         status: "pending",
         progress: 0,
-        metadata,
-        invokedFrom,
-        automation,
+        ...(metadata !== undefined && metadata !== null ? { metadata } : {}),
+        ...(type === "file-review" && fileReview
+            ? {
+                  reviewEntityId: fileReview.entityId,
+                  assistantContext: {
+                      brief: fileReview.brief,
+                      files: fileReview.files,
+                  },
+                  statusText: "Queued for file review",
+                  reviewStep: 0,
+                  reviewGeneration: 0,
+              }
+            : {}),
+        ...(invokedFrom !== undefined ? { invokedFrom } : {}),
+        ...(automation !== undefined ? { automation } : {}),
         automationRefId: automation?.automationId ?? null,
         ...(type === "assistant-run" && assistantRouting
             ? {
@@ -136,6 +154,20 @@ async function createBackgroundTask({
             requestProgress.status !== "pending" ||
             requestProgress.executionStartedAt)
     ) {
+        return { taskId: requestProgress._id };
+    }
+
+    if (type === "file-review") {
+        const { enqueueFileReview } = await import("./file-review.mjs");
+        try {
+            await enqueueFileReview(requestProgress);
+        } catch {
+            // Mongo already accepted the brief. The outbox retries the same job ID.
+            console.warn(
+                "Saved file review is awaiting queue dispatch",
+                String(requestProgress._id),
+            );
+        }
         return { taskId: requestProgress._id };
     }
 

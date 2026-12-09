@@ -20,6 +20,7 @@ jest.mock("../../../utils/mcpOAuth", () => ({
     discoverMcpOAuthMetadata: jest.fn(),
     isAllowedMcpOAuthRedirectUri: jest.fn(),
     registerMcpOAuthClient: jest.fn(),
+    getRegisteredMcpOAuthClient: jest.fn(() => null),
 }));
 
 import { POST } from "../init/route";
@@ -28,6 +29,7 @@ import {
     discoverMcpOAuthMetadata,
     isAllowedMcpOAuthRedirectUri,
     registerMcpOAuthClient,
+    getRegisteredMcpOAuthClient,
 } from "../../../utils/mcpOAuth";
 
 function makeRequest({
@@ -242,4 +244,48 @@ describe("POST /api/auth/mcp/init", () => {
         expect(user.markModified).toHaveBeenCalledWith("mcpOAuthPending");
         expect(user.save).toHaveBeenCalled();
     });
+
+    it("uses an administrator registration without discovery or persisting the client secret", async () => {
+        const user = makeUser();
+        getCurrentUser.mockResolvedValue(user);
+        getRegisteredMcpOAuthClient.mockReturnValueOnce({
+            resourceUrl: "https://mcp.example.com/mcp",
+            issuer: "https://auth.example.com",
+            authorizationEndpoint: "https://auth.example.com/authorize",
+            tokenEndpoint: "https://auth.example.com/token",
+            clientId: "registered-client",
+            clientSecret: "private-secret",
+            scopes: ["read", "offline_access"],
+        });
+        const response = await POST(
+            makeRequest({
+                body: {
+                    serverId: "custom-foo",
+                    redirectUri: "https://concierge.example.com/code/mcp",
+                },
+            }),
+        );
+        expect(response.status).toBe(200);
+        expect(discoverMcpOAuthMetadata).not.toHaveBeenCalled();
+        expect(registerMcpOAuthClient).not.toHaveBeenCalled();
+        expect(JSON.stringify(user.mcpOAuthPending)).not.toContain(
+            "private-secret",
+        );
+        expect(user.mcpOAuthPending.registeredResourceUrl).toBe(
+            "https://mcp.example.com/mcp",
+        );
+        expect(
+            new URL((await response.json()).authorizeUrl).searchParams.get(
+                "scope",
+            ),
+        ).toBe("read offline_access");
+    });
 });
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../../../utils/connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

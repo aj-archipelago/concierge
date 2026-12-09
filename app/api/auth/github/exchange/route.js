@@ -1,3 +1,4 @@
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 
@@ -22,8 +23,9 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        const providerConfig = await requireConnectorEnabled("github");
 
-        const { code, redirectUri } = await request.json();
+        const { code, redirectUri, state } = await request.json();
         if (!code || !redirectUri) {
             return NextResponse.json(
                 { error: "Missing code or redirectUri" },
@@ -35,7 +37,11 @@ export async function POST(request) {
         if (
             !pending?.codeVerifier ||
             !pending?.clientId ||
-            pending?.provider !== "github"
+            pending?.provider !== "github" ||
+            pending.state !== state ||
+            !pending.createdAt ||
+            Date.now() - pending.createdAt > 600000 ||
+            pending.clientId !== providerConfig.values.clientId
         ) {
             return NextResponse.json(
                 {
@@ -47,7 +53,7 @@ export async function POST(request) {
 
         // Exchange authorization code for access token using PKCE + client_secret
         // (GitHub OAuth Apps require client_secret even with PKCE)
-        const clientSecret = process.env.GITHUB_CLIENT_SECRET;
+        const clientSecret = providerConfig.values.clientSecret;
         if (!clientSecret) {
             return NextResponse.json(
                 {
@@ -120,7 +126,7 @@ export async function POST(request) {
         console.error("GitHub OAuth exchange error:", err);
         return NextResponse.json(
             { error: err.message || "Exchange failed" },
-            { status: 500 },
+            { status: err.status || 500 },
         );
     }
 }

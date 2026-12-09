@@ -94,3 +94,11 @@ describe("POST /api/auth/github/mcp-init", () => {
         expect(user.save).not.toHaveBeenCalled();
     });
 });
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../../../utils/connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

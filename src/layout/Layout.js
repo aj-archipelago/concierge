@@ -28,6 +28,10 @@ import { ProgressProvider } from "../contexts/ProgressContext";
 import { ThemeContext } from "../contexts/ThemeProvider";
 import { setChatBoxPosition, focusChatInput } from "../stores/chatSlice";
 import { shouldRenderAppletWithoutChrome } from "../utils/appletChrome";
+import {
+    clearThumbnailCache,
+    prefetchStartupAppThumbnails,
+} from "../utils/thumbnailCache";
 import Footer from "./Footer";
 import ProfileDropdown from "./ProfileDropdown";
 import Sidebar from "./Sidebar";
@@ -57,18 +61,25 @@ export default function Layout({ children, initialActiveChats }) {
     const [portalTab, setPortalTab] = useState("discover");
     const [portalSubTab, setPortalSubTab] = useState("connectors");
     const [sidebarOpen, setSidebarOpen] = useState(false);
-    const [sidebarPinned, setSidebarPinned] = useState(getInitialSidebarPinned);
+    const [sidebarPinned, setSidebarPinned] = useState(false);
+    const [preferencesReady, setPreferencesReady] = useState(false);
     const [sidebarEditMode, setSidebarEditMode] = useState(false);
     const [sidebarInteractionExpanded, setSidebarInteractionExpanded] =
         useState(false);
-    const [showTos, setShowTos] = useState(false);
+    // Wait for Tos to check stored acceptance before allowing any tour.
+    const [showTos, setShowTos] = useState(null);
     const [pageHeaderTarget, setPageHeaderTarget] = useState(null);
     const [headerOwners, setHeaderOwners] = useState(0);
     const registerHeader = useCallback(() => {
         setHeaderOwners((count) => count + 1);
         return () => setHeaderOwners((count) => count - 1);
     }, []);
-    const statePosition = useSelector((state) => state.chat?.chatBox?.position);
+    const savedPosition = useSelector((state) => state.chat?.chatBox?.position);
+    // Browser-only preferences must not change the server's initial markup.
+    // Restore them after hydration without rewriting the saved values.
+    const statePosition = preferencesReady
+        ? savedPosition || "closed"
+        : "closed";
     const dispatch = useDispatch();
     const { user } = useContext(AuthContext);
     const router = useRouter();
@@ -100,8 +111,8 @@ export default function Layout({ children, initialActiveChats }) {
             setShowPortal(false);
             router.push(
                 tab === "colleagues"
-                    ? "/colleagues"
-                    : `/colleagues?entity=${encodeURIComponent(user?.personalEntityId || "")}&tab=${tab === "memory" ? "memory" : "options"}`,
+                    ? "/assistants"
+                    : `/assistants?entity=${encodeURIComponent(user?.personalEntityId || "")}&tab=${tab === "memory" ? "memory" : "options"}`,
             );
             return;
         }
@@ -115,11 +126,57 @@ export default function Layout({ children, initialActiveChats }) {
         !shouldRenderChromeFreeApplet &&
         statePosition !== "closed" &&
         pathname !== "/chat" &&
+        !pathname?.startsWith("/chat/") &&
         !pathname?.startsWith("/write");
+
+    useEffect(() => {
+        setSidebarPinned(getInitialSidebarPinned());
+        setPreferencesReady(true);
+    }, []);
 
     useEffect(() => {
         setSidebarOpen(false);
     }, [pathname]);
+
+    // Warm app & applet thumbnails during idle time at startup so Home / Apps
+    // paint instantaneously without waiting on cross-region Azure fetches.
+    const prevUserIdRef = useRef(user?._id || null);
+    useEffect(() => {
+        const currentUserId = user?._id || null;
+        if (prevUserIdRef.current && prevUserIdRef.current !== currentUserId) {
+            clearThumbnailCache();
+        }
+        prevUserIdRef.current = currentUserId;
+
+        if (!currentUserId || shouldRenderChromeFreeApplet) return;
+        const resolvedTheme =
+            theme === "dark" ||
+            (theme !== "light" &&
+                typeof document !== "undefined" &&
+                document.documentElement.classList.contains("dark"))
+                ? "dark"
+                : "light";
+
+        let cancelled = false;
+        const run = () => {
+            if (!cancelled) {
+                prefetchStartupAppThumbnails({ theme: resolvedTheme });
+            }
+        };
+
+        if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+            const idleId = window.requestIdleCallback(run, { timeout: 2000 });
+            return () => {
+                cancelled = true;
+                window.cancelIdleCallback?.(idleId);
+            };
+        }
+        const timerId = setTimeout(run, 700);
+        return () => {
+            cancelled = true;
+            clearTimeout(timerId);
+        };
+    }, [user?._id, theme, shouldRenderChromeFreeApplet]);
 
     // Restore ChatBox position when leaving pages that force-close it (/chat, /write).
     const posBeforeForceRef = useRef(null);
@@ -211,8 +268,8 @@ export default function Layout({ children, initialActiveChats }) {
         !isCollapsed || sidebarInteractionExpanded;
     const shouldReserveExpandedSidebar = !isCollapsed;
 
-    const renderSidebarHeader = ({ collapsed }) => (
-        <SidebarBrand collapsed={collapsed} />
+    const renderSidebarHeader = ({ collapsed, onOpenChange }) => (
+        <SidebarBrand collapsed={collapsed} onOpenChange={onOpenChange} />
     );
 
     if (ROUTES_WITHOUT_SIDEBAR.includes(pathname)) {
@@ -478,7 +535,7 @@ export default function Layout({ children, initialActiveChats }) {
                                                 initialSubTab={portalSubTab}
                                             />
                                             <Tos
-                                                showTos={showTos}
+                                                showTos={showTos === true}
                                                 setShowTos={setShowTos}
                                             />
                                         </AppHeaderContext.Provider>
@@ -523,7 +580,7 @@ export default function Layout({ children, initialActiveChats }) {
                         </div>
                     </div>
                 </div>
-                <TourOverlay />
+                <TourOverlay blocked={showTos !== false} />
             </AppHeaderContext.Provider>
         </PortalContext.Provider>
     );

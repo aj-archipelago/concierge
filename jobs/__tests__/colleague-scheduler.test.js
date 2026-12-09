@@ -1,11 +1,20 @@
 /** @jest-environment node */
-import { enqueueDueAutomation } from "../automation-scheduler.js";
+import {
+    enqueueDueAutomation,
+    runSchedulerTick,
+} from "../automation-scheduler.js";
 import Automation from "../../app/api/models/automation.js";
 import {
     requireColleague,
     colleagueRequest,
 } from "../../app/api/utils/colleagues.js";
 import { createBackgroundTask } from "../../app/api/utils/tasks.js";
+import { reconcileAssistantMessages } from "../../app/api/utils/assistant-coordination.mjs";
+import { reconcileBackgroundTasks } from "../background-reconcile.mjs";
+import { deliverColleagueMessages } from "../colleague-delivery.js";
+jest.mock("../../app/api/utils/assistant-coordination.mjs", () => ({
+    reconcileAssistantMessages: jest.fn(async () => {}),
+}));
 jest.mock("bullmq", () => ({ Queue: jest.fn(() => ({})), Worker: jest.fn() }));
 jest.mock("../../app/api/utils/redis.mjs", () => ({
     getRedisConnection: jest.fn(() => ({})),
@@ -23,6 +32,14 @@ jest.mock("../../app/api/models/automation.js", () => ({
         find: jest.fn(),
         findOneAndUpdate: jest.fn(),
         findByIdAndUpdate: jest.fn(),
+    },
+}));
+jest.mock("../../app/api/models/task.mjs", () => ({
+    __esModule: true,
+    default: {
+        find: () => ({
+            sort: () => ({ limit: () => ({ select: async () => [] }) }),
+        }),
     },
 }));
 jest.mock("../../app/api/models/user.mjs", () => ({
@@ -144,4 +161,32 @@ it("clears an abandoned change candidate when files return to baseline", async (
     await run();
     expect(createBackgroundTask).not.toHaveBeenCalled();
     expectAdvanced({ watchFingerprint: "old", watchCandidate: "old" });
+});
+
+it("fails the tick visibly after a handoff failure while keeping other scheduling work moving", async () => {
+    const failure = new Error("Pending message index unavailable");
+    reconcileAssistantMessages.mockRejectedValueOnce(failure);
+    Automation.find.mockImplementation(() => ({
+        sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+    }));
+    deliverColleagueMessages.mockResolvedValueOnce();
+
+    await expect(runSchedulerTick(logger)).rejects.toMatchObject({
+        message:
+            "Assistant handoff delivery failed; pending work will be retried.",
+        cause: failure,
+    });
+    expect(reconcileBackgroundTasks).toHaveBeenCalledTimes(1);
+    expect(Automation.find).toHaveBeenCalledTimes(2);
+    expect(deliverColleagueMessages).toHaveBeenCalledTimes(1);
+});
+
+it("completes the tick normally after successful reply reconciliation", async () => {
+    Automation.find.mockImplementation(() => ({
+        sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+    }));
+    deliverColleagueMessages.mockResolvedValueOnce();
+    await expect(runSchedulerTick(logger)).resolves.toBeUndefined();
+    expect(reconcileAssistantMessages).toHaveBeenCalledTimes(1);
+    expect(deliverColleagueMessages).toHaveBeenCalledTimes(1);
 });

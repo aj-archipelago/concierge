@@ -93,6 +93,32 @@ describe("transcribe model option flags", () => {
         expect(getTranscribeTaskTimeout("Whisper")).toBeUndefined();
     });
 
+    test("MAI 2 is gated, preserves word options, and does not replace the configured default", () => {
+        expect(() =>
+            assertTranscribeModelOptionEnabled("MAI-Transcribe-2"),
+        ).toThrow("MAI transcription is not enabled");
+        process.env.ENABLE_MAI_TRANSCRIBE = "true";
+        process.env.ENABLE_XAI_TRANSCRIBE = "true";
+        process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "xAI + Gemini";
+        expect(getConfiguredTranscribeModelOption("mai-2")).toBe(
+            "MAI-Transcribe-2",
+        );
+        expect(() =>
+            assertTranscribeModelOptionEnabled("MAI Transcribe 2"),
+        ).not.toThrow();
+        const metadata = {
+            modelOption: "MAI-Transcribe-2",
+            wordTimestamped: true,
+            maxWordsPerLine: 3,
+            maxLineWidth: 35,
+        };
+        expect(normalizeTranscribeTaskMetadata(metadata)).toEqual(metadata);
+        expect(getTranscribeTaskTimeout("MAI-Transcribe-2")).toBe(
+            60 * 60 * 1000,
+        );
+        expect(getTranscribeDefaultModelOption()).toBe("xAI + Gemini");
+    });
+
     test("requires an explicit default flag after capability is enabled", () => {
         process.env.NODE_ENV = "development";
         expect(isXaiTranscribeEnabled()).toBe(false);

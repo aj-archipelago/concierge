@@ -1,4 +1,15 @@
+import { getMediaAvailabilityErrorMessage } from "./mediaAvailability";
+
 export function describeMediaGenerationError(media, t) {
+    const availabilityMessage = getMediaAvailabilityErrorMessage(media, t);
+    if (availabilityMessage) {
+        return {
+            kind: "unavailable",
+            title: t("mediaAvailability.label"),
+            message: availabilityMessage,
+            details: "",
+        };
+    }
     const error = media?.error || media?.result?.error;
     const details =
         typeof error === "string"

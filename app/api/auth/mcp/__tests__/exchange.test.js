@@ -192,6 +192,7 @@ describe("POST /api/auth/mcp/exchange", () => {
             refreshToken: "the-refresh-token",
             mcpClientId: "dynamic-client-id",
             oauthIssuer: "https://auth.example.com",
+            oauthTokenEndpoint: "https://auth.example.com/token",
             oauthScope: "mcp.read mcp.write",
             headers: { Authorization: "Bearer the-access-token" },
         });
@@ -223,3 +224,11 @@ describe("POST /api/auth/mcp/exchange", () => {
         expect(persisted.expiresAt).toBeUndefined();
     });
 });
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../../../utils/connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

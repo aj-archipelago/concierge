@@ -1,6 +1,8 @@
 "use client";
 
-import i18next from "i18next";
+import i18next, { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import { languageResources } from "../utils/languageResources";
 import { useContext, useEffect } from "react";
 import { createContext, useState } from "react";
 import dayjs from "dayjs";
@@ -22,8 +24,21 @@ if (typeof document !== "undefined") {
 export function LanguageProvider({ savedLanguage, children }) {
     const authContext = useContext(AuthContext);
     const { userState, debouncedUpdateUserState } = authContext || {};
-    const [language, setLanguage] = useState(savedLanguage);
-    const [direction, setDirection] = useState("ltr");
+    const [language, setLanguage] = useState(savedLanguage || "en");
+    const direction = language === "ar" ? "rtl" : "ltr";
+    // Each rendered page needs its own language. The module-level instance
+    // starts in English on the server and is shared by concurrent requests.
+    const [translations] = useState(() => {
+        const instance = createInstance();
+        instance.init({
+            resources: languageResources,
+            lng: savedLanguage || "en",
+            fallbackLng: "en",
+            interpolation: { escapeValue: false },
+            initImmediate: false,
+        });
+        return instance;
+    });
     const [hasMigrated, setHasMigrated] = useState(false);
 
     // Migrate existing cookie preferences to userState (run once)
@@ -57,12 +72,12 @@ export function LanguageProvider({ savedLanguage, children }) {
     }, [userState?.preferences?.language, savedLanguage]);
 
     useEffect(() => {
-        if ("ar" === language && direction) {
-            setDirection("rtl");
-        } else {
-            setDirection("ltr");
-        }
-    }, [language, direction, setDirection]);
+        translations.changeLanguage(language);
+        i18next.changeLanguage(language);
+        document.documentElement.lang = language;
+        document.documentElement.dir = direction;
+        dayjs.locale(language);
+    }, [language, direction, translations]);
 
     const provider = {
         language,
@@ -79,6 +94,7 @@ export function LanguageProvider({ savedLanguage, children }) {
             dayjs.locale(newLanguage);
 
             i18next.changeLanguage(newLanguage);
+            translations.changeLanguage(newLanguage);
 
             // Update userState for persistence across re-auth
             if (debouncedUpdateUserState) {
@@ -98,8 +114,10 @@ export function LanguageProvider({ savedLanguage, children }) {
     };
 
     return (
-        <LanguageContext.Provider value={provider}>
-            {children}
-        </LanguageContext.Provider>
+        <I18nextProvider i18n={translations}>
+            <LanguageContext.Provider value={provider}>
+                {children}
+            </LanguageContext.Provider>
+        </I18nextProvider>
     );
 }

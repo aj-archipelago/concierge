@@ -49,6 +49,16 @@ function optionList(values, labelForValue) {
     });
 }
 
+export function buildMediaDurationOptions(
+    values,
+    translate = (label) => label,
+) {
+    return optionList(values, (value) => `${value}s`).map((option) => ({
+        ...option,
+        label: translate(option.label ?? String(option.value)),
+    }));
+}
+
 function upsertSelectControl(controls, keys, control) {
     if (!control.options?.length) return;
     if (keys.has(control.key)) {
@@ -123,10 +133,7 @@ export function buildMediaModelControls(model = {}, options = {}) {
             key: "duration",
             label: "Duration",
             type: "select",
-            options: optionList(
-                modelMeta.availableDurations,
-                (value) => `${value}s`,
-            ),
+            options: buildMediaDurationOptions(modelMeta.availableDurations),
         });
     }
 

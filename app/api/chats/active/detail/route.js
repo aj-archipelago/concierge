@@ -1,3 +1,4 @@
+import { recordRouteFailure } from "../../../utils/route-failure.mjs";
 import { NextResponse } from "next/server";
 import { handleError } from "../../../utils/auth";
 import { getRecentChatsOfCurrentUser } from "../../_lib";
@@ -15,6 +16,11 @@ export async function GET(req) {
         );
         return response;
     } catch (error) {
-        return handleError(error);
+        return recordRouteFailure(
+            handleError(error),
+            req,
+            "/api/chats/active/detail",
+            error,
+        );
     }
 }

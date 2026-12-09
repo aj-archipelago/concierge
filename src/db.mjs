@@ -1,3 +1,4 @@
+import { validateMongoEncryptionConfig } from "../app/api/utils/mongo-encryption-config.mjs";
 import mongoose from "mongoose";
 import {
     formatDbErrorForLog,
@@ -68,7 +69,19 @@ export async function withCosmosStartupRetry(
     }
 }
 
+let connectionAttempt;
+
 export async function connectToDatabase() {
+    validateMongoEncryptionConfig();
+    if (connectionAttempt) return connectionAttempt;
+    if (mongoose.connection.readyState === 1) return;
+    connectionAttempt = openDatabaseConnection().finally(() => {
+        connectionAttempt = undefined;
+    });
+    return connectionAttempt;
+}
+
+async function openDatabaseConnection() {
     if (!MONGO_ENCRYPTION_KEY) {
         await withCosmosStartupRetry(
             () => mongoose.connect(MONGO_URI, DEFAULT_CONNECTION_OPTIONS),
@@ -158,6 +171,36 @@ export async function connectToDatabase() {
     const dbName = new URL(MONGO_URI).pathname.split("/")[1];
 
     const schemaMap = {
+        [`${dbName}.connectorconnections`]: {
+            bsonType: "object",
+            properties: {
+                credentials: {
+                    encrypt: {
+                        bsonType: "object",
+                        algorithm: "AEAD_AES_256_CBC_HMAC_SHA_512-Random",
+                    },
+                },
+                settings: {
+                    encrypt: {
+                        bsonType: "object",
+                        algorithm: "AEAD_AES_256_CBC_HMAC_SHA_512-Random",
+                    },
+                },
+            },
+            encryptMetadata: { keyId: [_key] },
+        },
+        [`${dbName}.connectoractivities`]: {
+            bsonType: "object",
+            properties: {
+                details: {
+                    encrypt: {
+                        bsonType: "object",
+                        algorithm: "AEAD_AES_256_CBC_HMAC_SHA_512-Random",
+                    },
+                },
+            },
+            encryptMetadata: { keyId: [_key] },
+        },
         [`${dbName}.users`]: {
             bsonType: "object",
             properties: {
@@ -279,6 +322,24 @@ export async function connectToDatabase() {
             encryptMetadata: {
                 keyId: [_key],
             },
+        },
+        [`${dbName}.transcriptionworkflows`]: {
+            bsonType: "object",
+            properties: {
+                title: {
+                    encrypt: {
+                        bsonType: "string",
+                        algorithm: "AEAD_AES_256_CBC_HMAC_SHA_512-Random",
+                    },
+                },
+                serializedState: {
+                    encrypt: {
+                        bsonType: "string",
+                        algorithm: "AEAD_AES_256_CBC_HMAC_SHA_512-Random",
+                    },
+                },
+            },
+            encryptMetadata: { keyId: [_key] },
         },
         [`${dbName}.userstates`]: {
             bsonType: "object",

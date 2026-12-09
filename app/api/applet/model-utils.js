@@ -1,3 +1,8 @@
+import {
+    getReasoningEffortMap,
+    isReasoningEffortName,
+    resolveReasoningEffort,
+} from "../../../src/utils/modelReasoningEffort.js";
 import { isSelectableMediaModel } from "../../../src/utils/mediaModelCatalog.js";
 import { SYS_MODEL_METADATA } from "../../../src/graphql";
 import {
@@ -6,7 +11,8 @@ import {
 } from "../../../src/utils/reasoningEffortI18n.js";
 import { buildMediaModelControls } from "../../../src/utils/mediaModelControls.js";
 import { resolveMediaModelOptions } from "../../../src/utils/mediaModelOptions.js";
-import config from "../../../app.config/config/index.js";
+import config from "../../../config";
+import { resolveCatalogModelId } from "../../../src/utils/modelCatalog.js";
 
 function parseMetadataResult(result) {
     if (!result) return {};
@@ -32,6 +38,7 @@ function toSdkModel(model, defaultModelId) {
         isModelGroup: Boolean(model.isModelGroup),
         supportsReasoningEffort: reasoningEfforts.length > 0,
         reasoningEfforts,
+        reasoningEffortMap: getReasoningEffortMap(model),
     };
 }
 
@@ -116,8 +123,11 @@ export function normalizeAppletModelMetadata(
 
     return {
         models,
+        redirects: metadata?.redirects || {},
         defaultModel: resolvedDefaultModelId,
-        reasoningEfforts: REASONING_EFFORT_LEVELS,
+        reasoningEfforts: [
+            ...new Set(models.flatMap((model) => model.reasoningEfforts)),
+        ],
     };
 }
 
@@ -167,9 +177,17 @@ export async function fetchAppletMediaModelMetadata(graphqlClient) {
 
 export function findAllowedModel(metadata, modelId) {
     if (!modelId) return null;
-    return metadata.models.find((model) => model.id === modelId) || null;
+    const resolved = resolveCatalogModelId(modelId, metadata.redirects);
+    return metadata.models.find((model) => model.id === resolved) || null;
+}
+
+export function resolveAppletReasoningEffort(model, effort) {
+    return resolveReasoningEffort(
+        { ...model, supportedReasoningEfforts: model.reasoningEfforts },
+        effort,
+    );
 }
 
 export function isValidReasoningEffort(reasoningEffort) {
-    return REASONING_EFFORT_LEVELS.includes(reasoningEffort);
+    return isReasoningEffortName(reasoningEffort);
 }

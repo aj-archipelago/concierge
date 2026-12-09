@@ -9,6 +9,8 @@ import {
 } from "../utils/llm-file-utils.js";
 import archiver from "archiver";
 import mime from "mime-types";
+import { Readable } from "node:stream";
+import { stageDownloads } from "../utils/staged-downloads.mjs";
 
 /**
  * Determine file extension from content-type header or URL.
@@ -48,6 +50,7 @@ export async function POST(req) {
         );
     }
 
+    let cleanupStaged;
     try {
         const body = await req.json();
         // Support both old format (urls array) and new format (files array with url and filename)
@@ -102,135 +105,107 @@ export async function POST(req) {
             );
         }
 
-        // Create a ZIP archive
-        const archive = archiver("zip", {
-            zlib: { level: 9 }, // Maximum compression
-        });
-
-        // Collect all promises for fetching files
-        const fetchPromises = fileData.map(async (fileInfo, index) => {
-            const { url, filename: providedFilename } = fileInfo;
-            try {
-                let response = await fetchAllowedBlobUrl(url);
-
-                // If SAS token expired, try to refresh via media-helper
+        const staged = await stageDownloads(fileData, {
+            maxBytes: MAX_TOTAL_SIZE_BYTES,
+            signal: req.signal,
+            fetchFile: async (fileInfo, index) => {
+                const { url, filename: providedFilename } = fileInfo;
+                let response = await fetchAllowedBlobUrl(url, {
+                    signal: req.signal,
+                });
                 if (response.status === 403) {
                     const blobPath = extractBlobPathFromUrl(url);
                     const hash = extractHashFromBlobUrl(url);
-                    // Use per-file contextId (workspace artifacts use workspaceId), fall back to user's contextId
                     const contextId = fileInfo.contextId || user.contextId;
                     if ((blobPath || hash) && contextId) {
+                        await response.body?.cancel();
                         const refreshed = await fetchShortLivedUrl({
                             blobPath,
                             hash,
                             contextId,
                         });
                         if (refreshed?.url) {
-                            response = await fetchAllowedBlobUrl(refreshed.url);
+                            response = await fetchAllowedBlobUrl(
+                                refreshed.url,
+                                { signal: req.signal },
+                            );
                         }
                     }
                 }
-
-                if (!response.ok) {
-                    throw new Error(
-                        `HTTP ${response.status}: ${response.statusText}`,
-                    );
-                }
-
-                const arrayBuffer = await response.arrayBuffer();
-                const buffer = Buffer.from(arrayBuffer);
-                const contentType = response.headers.get("content-type") || "";
-
-                // Determine filename
-                let filename;
-                if (providedFilename) {
-                    filename = providedFilename;
-                    // Add extension if missing
-                    if (!filename.includes(".")) {
-                        filename += getExtensionFromResponse(contentType, url);
-                    }
-                } else {
-                    const extension = getExtensionFromResponse(
-                        contentType,
-                        url,
-                    );
-                    // Use index for uniqueness instead of Date.now() (avoids collisions)
-                    filename = `media_${index + 1}${extension}`;
-                }
-
-                filename = sanitizeFilename(filename);
-
-                return {
-                    filename,
-                    buffer,
-                    success: true,
-                };
-            } catch (error) {
-                console.error(`Failed to fetch ${url}:`, error);
-                return {
+                const extension = getExtensionFromResponse(
+                    response.headers.get("content-type"),
                     url,
-                    error: error.message,
-                    success: false,
-                };
-            }
+                );
+                const filename = providedFilename
+                    ? providedFilename +
+                      (providedFilename.includes(".") ? "" : extension)
+                    : `media_${index + 1}${extension}`;
+                return { response, filename: sanitizeFilename(filename) };
+            },
         });
-
-        // Wait for all files to be fetched
-        const results = await Promise.all(fetchPromises);
-
-        // Filter successful results and check total size
-        const successfulResults = results.filter((result) => result.success);
-
-        if (successfulResults.length === 0) {
+        cleanupStaged = staged.cleanup;
+        if (staged.files.length === 0) {
+            await staged.cleanup();
             return Response.json(
                 { error: "No files were successfully fetched" },
                 { status: 400 },
             );
         }
 
-        // Check total size limit
-        const totalSize = successfulResults.reduce(
-            (sum, result) => sum + result.buffer.length,
-            0,
-        );
-        if (totalSize > MAX_TOTAL_SIZE_BYTES) {
-            const totalSizeMB = Math.round(totalSize / (1024 * 1024));
+        const archive = archiver("zip", { zlib: { level: 1 } });
+        let cleaned = false;
+        const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            req.signal?.removeEventListener("abort", abort);
+            void staged.cleanup().catch((error) =>
+                console.error("Media download cleanup failed", {
+                    code: error.code,
+                }),
+            );
+        };
+        const abort = () => {
+            archive.abort();
+            archive.destroy();
+            cleanup();
+        };
+        archive.once("end", cleanup);
+        archive.once("close", cleanup);
+        archive.once("error", cleanup);
+        req.signal?.addEventListener("abort", abort, { once: true });
+        try {
+            for (const file of staged.files)
+                archive.file(file.path, { name: file.filename });
+            const bodyStream = Readable.toWeb(archive);
+            void archive.finalize().catch((error) => archive.destroy(error));
+            if (req.signal?.aborted) abort();
+            return new Response(bodyStream, {
+                headers: {
+                    "Content-Type": "application/zip",
+                    "Content-Disposition": `attachment; filename="media_download_${Date.now()}.zip"`,
+                    "Cache-Control": "private, no-store",
+                },
+            });
+        } catch (error) {
+            abort();
+            throw error;
+        }
+    } catch (error) {
+        await cleanupStaged?.();
+        if (error.code === "DOWNLOAD_BUSY") {
+            return Response.json(
+                { error: error.message },
+                { status: 429, headers: { "Retry-After": "5" } },
+            );
+        }
+        if (error.code === "DOWNLOAD_SIZE_LIMIT") {
             return Response.json(
                 {
-                    error: `Total file size too large. Selected files are ${totalSizeMB}MB, maximum allowed is ${MAX_TOTAL_SIZE_MB}MB.`,
+                    error: "Total file size too large. Maximum allowed is 1000MB.",
                 },
                 { status: 400 },
             );
         }
-
-        // Add files to archive
-        successfulResults.forEach((result) => {
-            archive.append(result.buffer, { name: result.filename });
-        });
-
-        // Finalize the archive
-        archive.finalize();
-
-        // Convert archive to buffer
-        const chunks = [];
-        archive.on("data", (chunk) => chunks.push(chunk));
-
-        await new Promise((resolve, reject) => {
-            archive.on("end", resolve);
-            archive.on("error", reject);
-        });
-
-        const zipBuffer = Buffer.concat(chunks);
-
-        // Return the ZIP file as a downloadable response
-        return new Response(zipBuffer, {
-            headers: {
-                "Content-Type": "application/zip",
-                "Content-Disposition": `attachment; filename="media_download_${Date.now()}.zip"`,
-                "Content-Length": zipBuffer.length.toString(),
-            },
-        });
-    } catch (error) {
         console.error("Error in media proxy:", error);
         return Response.json(
             { error: "Failed to create ZIP file" },

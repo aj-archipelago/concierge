@@ -1,5 +1,7 @@
+import { publicUser } from "./public-user.js";
 import { headers } from "next/headers";
 import { getAgentToolUser } from "./agent-tool-context.mjs";
+import { isLocalDevelopmentAuthEnabled } from "./local-development-auth.js";
 import config from "../../../config";
 import User from "../models/user";
 import mongoose from "mongoose";
@@ -7,6 +9,7 @@ import { connectToDatabase } from "../../../src/db.mjs";
 import { v4 as uuidv4 } from "uuid";
 import dayjs from "dayjs";
 import crypto from "crypto";
+import { initializeUserContext } from "./user-bootstrap.mjs";
 import { getClient, SYS_ENTITY_UPSERT_PERSONAL } from "../../../src/graphql";
 import {
     getEntraPrincipalLogContext,
@@ -20,6 +23,63 @@ import {
 const PERSONAL_ENTITY_PROVISIONING_TIMEOUT_MS = 60 * 1000;
 const PERSONAL_ENTITY_PROVISIONING_WAIT_MS = 3000;
 const PERSONAL_ENTITY_PROVISIONING_POLL_INTERVAL_MS = 50;
+const pendingUserProvisioning = new Map();
+
+const deterministicUserObjectId = (userId) =>
+    new mongoose.Types.ObjectId(
+        crypto
+            .createHash("sha256")
+            .update(`concierge-user:${userId}`)
+            .digest("hex")
+            .slice(0, 24),
+    );
+
+async function findOrCreateUserById({ id, username, displayName }) {
+    const existing = await User.findOne({ userId: id });
+    if (existing) return existing;
+
+    let pending = pendingUserProvisioning.get(id);
+    if (!pending) {
+        pending = (async () => {
+            try {
+                // CosmosDB does not enforce secondary unique indexes on userId,
+                // so a deterministic primary-key _id on $setOnInsert turns
+                // cross-instance upsert races into an E11000 we can safely reread.
+                return await User.findOneAndUpdate(
+                    { userId: id },
+                    {
+                        $setOnInsert: {
+                            _id: deterministicUserObjectId(id),
+                            userId: id,
+                            username,
+                            name: displayName || username,
+                            contextId: uuidv4(),
+                            contextKey: crypto.randomBytes(32).toString("hex"),
+                            aiMemorySelfModify: true,
+                            // Only new accounts skip legacy Home recovery. Do not
+                            // default this on hydrated users with existing digests.
+                            homeLegacyDigestsMigrated: true,
+                            aiName: "Concierge",
+                            agentModel: config.cortex.defaultChatModel,
+                        },
+                    },
+                    { upsert: true, new: true },
+                );
+            } catch (error) {
+                if (error?.code === 11000) {
+                    const raced = await User.findOne({ userId: id });
+                    if (raced) return raced;
+                }
+                throw error;
+            } finally {
+                pendingUserProvisioning.delete(id);
+            }
+        })();
+        pendingUserProvisioning.set(id, pending);
+    }
+
+    return pending;
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -226,7 +286,9 @@ export const getCurrentUser = async (convertToJsonObj = true) => {
         const cookieStore = await import("next/headers").then((m) =>
             m.cookies(),
         );
-        const tokenCookie = cookieStore.get("local_auth_token");
+        const tokenCookie = isLocalDevelopmentAuthEnabled()
+            ? cookieStore.get("local_auth_token")
+            : null;
 
         if (tokenCookie?.value) {
             try {
@@ -309,28 +371,8 @@ export const getCurrentUser = async (convertToJsonObj = true) => {
     }
 
     // Atomic find-or-create to prevent duplicate user records from concurrent requests.
-    // CosmosDB does not enforce the unique index on userId, so we cannot rely on
-    // E11000 duplicate key errors — use findOneAndUpdate with upsert instead.
     if (!user) {
-        user = await User.findOneAndUpdate(
-            { userId: id },
-            {
-                $setOnInsert: {
-                    userId: id,
-                    username,
-                    name: displayName || username,
-                    contextId: uuidv4(),
-                    contextKey: crypto.randomBytes(32).toString("hex"),
-                    aiMemorySelfModify: true,
-                    // Only new accounts skip legacy Home recovery. Do not
-                    // default this on hydrated users with existing digests.
-                    homeLegacyDigestsMigrated: true,
-                    aiName: "Concierge",
-                    agentModel: config.cortex.defaultChatModel,
-                },
-            },
-            { upsert: true, new: true },
-        );
+        user = await findOrCreateUserById({ id, username, displayName });
     }
 
     const storedName = user.name?.trim().toLowerCase();
@@ -348,36 +390,7 @@ export const getCurrentUser = async (convertToJsonObj = true) => {
             )) || user;
     }
 
-    if (!user.contextId) {
-        // Only generate contextId on server-side to avoid race conditions
-        if (typeof window === "undefined") {
-            console.log(
-                `User ${user.userId} has no contextId, creating the contextId`,
-            );
-            user.contextId = uuidv4();
-            try {
-                user = await user.save();
-            } catch (err) {
-                console.log("Error saving user: ", err);
-            }
-        }
-    }
-
-    // Migration: Generate contextKey for existing users without one
-    if (!user.contextKey) {
-        // Only generate contextKey on server-side to avoid race conditions
-        if (typeof window === "undefined") {
-            console.log(
-                `User ${user.userId} has no contextKey, generating one`,
-            );
-            user.contextKey = crypto.randomBytes(32).toString("hex");
-            try {
-                user = await user.save();
-            } catch (err) {
-                console.log("Error saving user contextKey: ", err);
-            }
-        }
-    }
+    user = await initializeUserContext(user);
 
     // Migration: Create personal entity for users without one
     user = await ensurePersonalEntity(user);
@@ -402,7 +415,7 @@ export const getCurrentUser = async (convertToJsonObj = true) => {
     // and nextJS does not like passing it from a server to a client component
     // so we convert to JSON stringify and parse to get a plain object
     if (convertToJsonObj) {
-        user = JSON.parse(JSON.stringify(user.toJSON()));
+        user = publicUser(user);
         delete user.personalEntityProvisioningAt;
     }
     return user;

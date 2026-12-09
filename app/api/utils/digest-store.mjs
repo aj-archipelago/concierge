@@ -37,7 +37,7 @@ export function sameDigestGeneration(a, b) {
         b &&
         String(a._id) === String(b._id) &&
         a.prompt === b.prompt &&
-        a.generationKey === b.generationKey &&
+        (a.generationKey ?? null) === (b.generationKey ?? null) &&
         !a.automationId &&
         !b.automationId
     );

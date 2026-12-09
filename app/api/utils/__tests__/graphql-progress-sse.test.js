@@ -29,6 +29,43 @@ async function readStreamBody(res) {
 }
 
 describe("createGraphqlProgressSseResponse", () => {
+    test("aborting the caller cancels remote work and prevents a late subscription", async () => {
+        const caller = new AbortController();
+        const onCancel = jest.fn();
+        const subscribe = jest.fn();
+        let resume;
+        const response = createGraphqlProgressSseResponse({
+            signal: caller.signal,
+            onCancel,
+            run: async ({ signal, subscribeToRequestProgress }) => {
+                await new Promise((resolve) => {
+                    resume = resolve;
+                });
+                expect(signal.aborted).toBe(true);
+                subscribeToRequestProgress({ subscribe }, "late-request", {});
+            },
+        });
+        caller.abort();
+        resume();
+        await readStreamBody(response);
+        expect(onCancel).toHaveBeenCalledTimes(1);
+        expect(subscribe).not.toHaveBeenCalled();
+    });
+
+    test("stream deadline cancels execution as well as closing the subscription", async () => {
+        const onCancel = jest.fn();
+        let execution;
+        const response = createGraphqlProgressSseResponse({
+            timeoutMs: 10,
+            onCancel,
+            run: async ({ signal }) => {
+                execution = signal;
+            },
+        });
+        await readStreamBody(response);
+        expect(execution.aborted).toBe(true);
+        expect(onCancel).toHaveBeenCalledTimes(1);
+    });
     test("closes abandoned streams after the timeout and unsubscribes", async () => {
         const unsubscribe = jest.fn();
         const response = createGraphqlProgressSseResponse({
@@ -88,5 +125,26 @@ describe("createGraphqlProgressSseResponse", () => {
 
         const body = await readStreamBody(response);
         expect(body).toContain(": keepalive");
+    });
+
+    test("resets idle timeout on active data/status events while respecting maxDurationMs", async () => {
+        const response = createGraphqlProgressSseResponse({
+            timeoutMs: 40,
+            resetTimeoutOnActivity: true,
+            maxDurationMs: 500,
+            run: async ({ sendEvent, closeStream }) => {
+                for (let i = 0; i < 4; i++) {
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                    sendEvent("data", { chunk: `chunk-${i}` });
+                }
+                sendEvent("complete", { html: "<html>ok</html>" });
+                closeStream();
+            },
+        });
+
+        const body = await readStreamBody(response);
+        expect(body).toContain("chunk-3");
+        expect(body).toContain('"event":"complete"');
+        expect(body).not.toContain("timed out");
     });
 });

@@ -7,6 +7,7 @@ import { AuthContext } from "../App";
 import { useCurrentEntityId } from "../contexts/CurrentEntityContext";
 import { useColleagues, useSaveColleague } from "../hooks/useColleagues";
 import ModelThinkingControl from "../components/ModelThinkingControl";
+import { resolveCatalogModelId } from "../utils/modelCatalog";
 import { Settings } from "lucide-react";
 import {
     useAgentModels,
@@ -16,6 +17,7 @@ import {
     OpenAIIcon,
     GoogleGeminiIcon,
     AnthropicIcon,
+    DeepSeekIcon,
     XAIGrokIcon,
     MoonshotIcon,
 } from "../components/icons/ModelIcons";
@@ -35,6 +37,7 @@ export default function Footer() {
     );
     const save = useSaveColleague();
     const [modelError, setModelError] = useState("");
+    const [modelDraft, setModelDraft] = useState(null);
     useEffect(
         () => setModelError(""),
         [currentEntityId, user?.personalEntityId],
@@ -43,9 +46,28 @@ export default function Footer() {
     const copyrightText = t("footer_copyright", { year: currentYear });
 
     // Get the provider icon for the current agent model
-    const { data: agentModels } = useAgentModels();
+    const { data: agentModels, redirects } = useAgentModels();
+    const displayedEntity =
+        modelDraft && modelDraft.id === entity?.id
+            ? { ...entity, ...modelDraft }
+            : entity;
+    useEffect(() => {
+        if (
+            modelDraft &&
+            entity &&
+            modelDraft.id === entity.id &&
+            (!modelDraft.model || modelDraft.model === entity.model) &&
+            (!modelDraft.reasoningEffort ||
+                modelDraft.reasoningEffort === entity.reasoningEffort)
+        ) {
+            setModelDraft(null);
+        }
+    }, [entity, modelDraft]);
     const defaultModelId = agentModels?.find((m) => m.isDefault)?.modelId;
-    const agentModel = entity?.model || user?.agentModel || defaultModelId;
+    const agentModel = resolveCatalogModelId(
+        displayedEntity?.model || user?.agentModel || defaultModelId,
+        redirects,
+    );
     const provider = getProviderFromModelId(agentModel, agentModels);
 
     const getProviderIcon = () => {
@@ -56,6 +78,8 @@ export default function Footer() {
                 return <GoogleGeminiIcon className="w-4 h-4" />;
             case "anthropic":
                 return <AnthropicIcon className="w-4 h-4" />;
+            case "deepseek":
+                return <DeepSeekIcon className="w-4 h-4" />;
             case "xai":
                 return <XAIGrokIcon className="w-4 h-4" />;
             case "moonshot":
@@ -97,7 +121,7 @@ export default function Footer() {
                     models={agentModels}
                     modelId={agentModel}
                     reasoningEffort={
-                        entity?.reasoningEffort ||
+                        displayedEntity?.reasoningEffort ||
                         (entity?.id === user?.personalEntityId
                             ? user?.reasoningEffort
                             : undefined)
@@ -111,6 +135,11 @@ export default function Footer() {
                     error={modelError}
                     onChange={async (changes) => {
                         setModelError("");
+                        setModelDraft((current) => ({
+                            ...(current?.id === entity.id ? current : {}),
+                            id: entity.id,
+                            ...changes,
+                        }));
                         try {
                             await save.mutateAsync({
                                 id: entity.id,
@@ -118,6 +147,9 @@ export default function Footer() {
                             });
                             return true;
                         } catch (error) {
+                            setModelDraft((current) =>
+                                current?.id === entity.id ? null : current,
+                            );
                             setModelError(
                                 error.response?.data?.error ||
                                     t("colleagues.error"),

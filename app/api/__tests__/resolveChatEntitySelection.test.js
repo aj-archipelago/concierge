@@ -147,3 +147,37 @@ describe("resolveChatEntitySelection", () => {
         expect(result.repaired).toBe(true);
     });
 });
+
+test.each(["personal", "colleague-valid"])(
+    "validates durable target %s without a redundant directory query",
+    async (candidate) => {
+        const query = jest.fn();
+        const loadEntity = jest.fn(async () => ({ id: candidate }));
+        const result = await resolveChatEntitySelection({
+            graphqlClient: { query },
+            currentUser: { personalEntityId: "personal" },
+            requestedEntityId: candidate,
+            loadEntity,
+            getEntitiesQuery: {},
+        });
+        expect(result.entityId).toBe(candidate);
+        expect(loadEntity).toHaveBeenCalledWith(candidate);
+        expect(query).not.toHaveBeenCalled();
+    },
+);
+
+test("does not replace a rejected durable colleague with the personal assistant", async () => {
+    const query = jest.fn();
+    await expect(
+        resolveChatEntitySelection({
+            graphqlClient: { query },
+            currentUser: { personalEntityId: "personal" },
+            requestedEntityId: "colleague-foreign",
+            loadEntity: async () => {
+                throw Object.assign(new Error("Denied"), { status: 404 });
+            },
+            getEntitiesQuery: {},
+        }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(query).not.toHaveBeenCalled();
+});

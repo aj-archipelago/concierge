@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 const WEBHOOK_TIMEOUT_MS = 10_000;
 
 export function escapeCardText(value, maxLength = 2500) {
@@ -59,27 +61,48 @@ export async function sendGoogleChatMessage(webhookUrl, payload, fallbackText) {
     ) {
         throw new Error("Invalid Google Chat webhook configuration");
     }
+    // One deadline bounds the entire delivery, including retries and fallback.
+    const signal = AbortSignal.timeout(WEBHOOK_TIMEOUT_MS);
     const post = async (body) => {
-        const response = await fetch(url.href, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-            redirect: "error",
-            signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-        });
-        await response.body?.cancel();
-        if (!response.ok)
-            throw Object.assign(
+        const serializedBody = JSON.stringify(body);
+        for (let attempt = 1; ; attempt += 1) {
+            // Incoming webhooks reject requestId. After a lost response, a
+            // second POST could duplicate a message Google already accepted.
+            const response = await fetch(url.href, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: serializedBody,
+                redirect: "error",
+                signal,
+            });
+            await response.body?.cancel().catch(() => {});
+            if (response.ok) return true;
+
+            const error = Object.assign(
                 new Error("Google Chat rejected the notification"),
                 { status: response.status },
             );
-        return true;
+            if (response.status !== 429 || signal.aborted || attempt === 3)
+                throw error;
+
+            let waitMs = 500 * 2 ** (attempt - 1);
+            const retryAfter = response.headers?.get("retry-after");
+            if (retryAfter) {
+                const seconds = Number(retryAfter);
+                const requestedMs = Number.isFinite(seconds)
+                    ? seconds * 1000
+                    : Date.parse(retryAfter) - Date.now();
+                if (requestedMs > 2000) throw error;
+                if (Number.isFinite(requestedMs))
+                    waitMs = Math.max(waitMs, requestedMs);
+            }
+            await delay(waitMs, undefined, { signal });
+        }
     };
     try {
         return await post(payload);
     } catch (error) {
         // A definite invalid-card response can safely fall back to plain text.
-        // Do not retry ambiguous timeouts/server errors and duplicate a delivery.
         if (error.status === 400 && fallbackText)
             return post({ text: fallbackText });
         throw error;

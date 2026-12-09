@@ -28,9 +28,15 @@ Settings brings together your profile, appearance, sharing, connectors, skills, 
 
 The pill at the bottom of Home shows the current model and thinking level. Open it to choose a model or adjust the **Thinking** slider. Drag to a stop, click a level, or use the arrow keys with the slider focused. Changes save automatically when you release the slider or key.
 
-More thinking can help with complex tasks, but may take longer. The available stops depend on the selected model. Models with a fixed thinking level show that level without an adjustable slider.
+More thinking can help with complex tasks, but may take longer. The available stops come from the selected model’s metadata, including **Extra high** and **Maximum** when supported. When you change models, a model with a configured default starts at that level. DeepSeek Flash starts at **Maximum**. For other models, the current setting uses the new model’s compatibility mapping or the nearest supported lower level. For example, Extra high becomes High on a model that tops out at High. Models with a fixed thinking level show that level without an adjustable slider.
 
 The same control appears in assistant **Options** and the model settings dialog. On Home it changes your personal assistant; when another assistant is active, it changes that assistant’s settings.
+
+### Gemini models
+
+Gemini 4 Neon, Hydrogen, Carbon, and Argon are available in the model picker. Neon and Hydrogen support low, medium, high, and extra-high thinking; Carbon and Argon support low, medium, and high. Higher thinking levels may take longer. Neon supports coding, tool use, and image understanding. Choose it from the model menu to use it for an assistant; adding it does not change your saved model or the Automatic selection group.
+
+Saved selections for retired Gemini 1.x, 2.x chat models and Gemini 3.6/3.7 Flash automatically use Gemini 3.8 Flash. Existing conversations remain available. Image, speech, and video generation models have separate lifecycles.
 
 ### Appearance and navigation
 
@@ -51,3 +57,7 @@ Saved secrets are encrypted and shown as masked password values. To replace a sa
 - Secret names must use `UPPER_SNAKE_CASE`
 - Existing secret values are not revealed after they are saved
 - Delete a secret only when you no longer want it available to your workspace
+
+## What can an assistant access?
+
+Review profile → Capabilities for connections and Secrets. Enter credentials in the Secrets form, not chat. Assistants share your workspace and its environment secrets; folders are not credential isolation. Google Drive follows selected files and per-assistant access settings. Disconnect or revoke a connection in profile settings; deleting a secret does not erase prior chat or external copies. Static help cannot confirm live access. Background work cannot use browser-only controls and may need your answer to continue.

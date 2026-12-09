@@ -1,5 +1,7 @@
 "use client";
 
+import { googleDriveAppPath } from "../utils/googleDrivePaths";
+
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { MCP_PRESETS } from "../utils/mcpPresets";
 
@@ -69,12 +71,14 @@ export function useMcpServers({ autoFetch = true } = {}) {
     // app that still rely on window.opener.postMessage.
     useEffect(() => {
         const handleMessage = (event) => {
+            if (event.origin && event.origin !== window.location.origin) return;
             const type = event?.data?.type;
             if (type && type.endsWith("-oauth-complete")) {
                 fetchMcpServers();
             }
         };
         window.addEventListener("message", handleMessage);
+        window.addEventListener("focus", fetchMcpServers);
 
         let channel = null;
         if (typeof BroadcastChannel !== "undefined") {
@@ -89,6 +93,7 @@ export function useMcpServers({ autoFetch = true } = {}) {
 
         return () => {
             window.removeEventListener("message", handleMessage);
+            window.removeEventListener("focus", fetchMcpServers);
             if (channel) channel.close();
         };
     }, [fetchMcpServers]);
@@ -113,78 +118,38 @@ export function useMcpServers({ autoFetch = true } = {}) {
     const getConnectionStatus = useCallback(
         (serverConfig) => {
             if (!serverConfig) return "disconnected";
-            if (!hasBearerToken(serverConfig)) return "disconnected";
+            if (serverConfig.disabled) return "disabled";
+            if (!hasBearerToken(serverConfig))
+                return serverConfig.authType === "oauth2" ||
+                    serverConfig.authType === "bearer"
+                    ? "expired"
+                    : "disconnected";
             if (isTokenExpired(serverConfig)) return "expired";
             return "connected";
         },
         [hasBearerToken, isTokenExpired],
     );
 
-    const initMcpOAuth = useCallback(
-        async (initEndpoint, redirectUri, body = {}) => {
-            try {
-                setLoading(true);
-                setError(null);
-                const res = await fetch(initEndpoint, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ redirectUri, ...body }),
-                });
-                const data = await res.json();
-                if (!res.ok || !data.authorizeUrl) {
-                    setError(data.error || "Failed to initialize MCP OAuth");
-                    return null;
-                }
-                return data.authorizeUrl;
-            } catch (err) {
-                setError(toErrorMessage(err, "Failed to initialize MCP OAuth"));
-                return null;
-            } finally {
-                setLoading(false);
-            }
-        },
-        [],
-    );
+    const handleConnectPreset = useCallback(async (presetId) => {
+        const preset = MCP_PRESETS[presetId];
+        if (!preset) return;
+        if (preset.authType === "token")
+            return { action: "show-token-input", presetId };
+        openOAuthPopup(
+            googleDriveAppPath(
+                `/connectors/authorize?provider=${encodeURIComponent(presetId)}`,
+            ),
+        );
+    }, []);
 
-    const handleConnectPreset = useCallback(
-        async (presetId) => {
-            const preset = MCP_PRESETS[presetId];
-            if (!preset) return;
-
-            if (preset.authType === "token") {
-                return { action: "show-token-input", presetId };
-            }
-
-            let url;
-            if (preset.authType === "oauth2" && preset.mcpOAuthInit) {
-                const redirectUri = `${window.location.origin}${preset.mcpOAuthRedirect}`;
-                url = await initMcpOAuth(preset.mcpOAuthInit, redirectUri);
-                if (!url) return;
-            } else if (preset.oauthUrl) {
-                url = preset.oauthUrl;
-            } else {
-                return;
-            }
-
-            openOAuthPopup(url);
-        },
-        [initMcpOAuth],
-    );
-
-    const handleConnectCustomServer = useCallback(
-        async (serverId) => {
-            if (!serverId?.startsWith("custom-")) return;
-
-            const redirectUri = `${window.location.origin}/code/mcp`;
-            const url = await initMcpOAuth("/api/auth/mcp/init", redirectUri, {
-                serverId,
-            });
-            if (!url) return;
-
-            openOAuthPopup(url);
-        },
-        [initMcpOAuth],
-    );
+    const handleConnectCustomServer = useCallback(async (serverId) => {
+        if (!serverId?.startsWith("custom-")) return;
+        openOAuthPopup(
+            googleDriveAppPath(
+                `/connectors/authorize?provider=custom&serverId=${encodeURIComponent(serverId)}`,
+            ),
+        );
+    }, []);
 
     const handleSaveToken = useCallback(async (presetId, token) => {
         const preset = MCP_PRESETS[presetId];
@@ -265,6 +230,12 @@ export function useMcpServers({ autoFetch = true } = {}) {
                 serverId = `custom-${slug}-${suffix++}`;
             }
 
+            if (connectWithOAuth)
+                openOAuthPopup(
+                    googleDriveAppPath(
+                        `/connectors/authorize?provider=custom&serverId=${encodeURIComponent(serverId)}&wait=1`,
+                    ),
+                );
             const headers = {};
             if (token?.trim()) {
                 headers.Authorization = `Bearer ${token.trim()}`;
@@ -283,7 +254,11 @@ export function useMcpServers({ autoFetch = true } = {}) {
                             url: parsedUrl.toString(),
                             name: trimmedName,
                             headers,
-                            authType: token?.trim() ? "bearer" : undefined,
+                            authType: token?.trim()
+                                ? "bearer"
+                                : connectWithOAuth
+                                  ? "oauth2"
+                                  : undefined,
                         },
                     }),
                 });
@@ -294,9 +269,6 @@ export function useMcpServers({ autoFetch = true } = {}) {
                 }
                 const data = await res.json();
                 setMcpServers(data || {});
-                if (connectWithOAuth) {
-                    await handleConnectCustomServer(serverId);
-                }
                 return { serverId };
             } catch (err) {
                 setError(toErrorMessage(err, "Failed to add server"));
@@ -305,7 +277,7 @@ export function useMcpServers({ autoFetch = true } = {}) {
                 setLoading(false);
             }
         },
-        [mcpServers, handleConnectCustomServer],
+        [mcpServers],
     );
 
     const handleRemoveServer = useCallback(async (serverId) => {

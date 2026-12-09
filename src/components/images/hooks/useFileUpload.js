@@ -72,6 +72,8 @@ export const useFileUpload = ({
                         settings: settings,
                     };
 
+                    if (mediaType === "video")
+                        mediaItemData.sizeBytes = file.size;
                     // Only add URLs if they exist
                     if (data.url) {
                         mediaItemData.url = data.url;

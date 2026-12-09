@@ -1,3 +1,4 @@
+import TaskPublication from "../../models/task-publication.js";
 import { updateDigestBlocks } from "../../utils/digest-store.mjs";
 import { requireColleague, validateTaskWatch } from "../../utils/colleagues.js";
 import { NextResponse } from "next/server";
@@ -136,6 +137,18 @@ export async function PUT(request, { params }) {
         }
 
         const body = await request.json();
+        if (
+            body.outputInstructions !== undefined &&
+            (typeof body.outputInstructions !== "string" ||
+                body.outputInstructions.length > 8000)
+        ) {
+            return NextResponse.json(
+                {
+                    error: "Output instructions must be text of up to 8000 characters",
+                },
+                { status: 400 },
+            );
+        }
         if (body.retainedRuns !== undefined) {
             if (!isValidRetainedRunLimit(body.retainedRuns)) {
                 return NextResponse.json(
@@ -196,6 +209,8 @@ export async function PUT(request, { params }) {
         if (body.inputs !== undefined) {
             automation.inputs = body.inputs || null;
         }
+        if (body.outputInstructions !== undefined)
+            automation.outputInstructions = body.outputInstructions;
         if (body.producesHtml !== undefined) {
             automation.producesHtml = Boolean(body.producesHtml);
         }
@@ -208,6 +223,15 @@ export async function PUT(request, { params }) {
         );
 
         validateTaskWatch(automation.schedule, automation.entityId);
+        if (
+            automation.enabled &&
+            automation.schedule.frequency === "once" &&
+            !(Date.parse(automation.schedule.runAt) > Date.now())
+        )
+            return NextResponse.json(
+                { error: "Choose a future time for this task" },
+                { status: 400 },
+            );
         if (automation.schedule?.frequency === "files" && automation.entityId)
             await requireColleague(
                 { contextId: storageContextId },
@@ -223,6 +247,7 @@ export async function PUT(request, { params }) {
         // calculation must not overwrite the newly saved schedule.
         automation.schedulerLockedAt = null;
         automation.schedulerLockToken = null;
+        automation.timeoutBackoffUntil = null;
         automation.markModified("schedulerLockedAt");
         automation.markModified("schedulerLockToken");
         automation.nextRunAt = automation.enabled
@@ -299,6 +324,15 @@ export async function DELETE(request, { params }) {
             _id: existing._id,
             owner: user._id,
         });
+        try {
+            await TaskPublication.deleteMany({
+                automationId: existing._id,
+                owner: user._id,
+            });
+        } catch (error) {
+            // Cosmos may report NamespaceNotFound before the first publication.
+            if (error?.code !== 26) throw error;
+        }
         await deleteEntityShare("automation", existing._id);
 
         await updateDigestBlocks(user._id, (blocks) => {

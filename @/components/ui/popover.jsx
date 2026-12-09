@@ -8,10 +8,14 @@ import { cn } from "@/lib/utils";
 const Popover = PopoverPrimitive.Root;
 
 const PopoverTrigger = PopoverPrimitive.Trigger;
+const PopoverPortal = PopoverPrimitive.Portal;
 
 const PopoverContent = React.forwardRef(
-    ({ className, align = "center", sideOffset = 4, ...props }, ref) => (
-        <PopoverPrimitive.Portal>
+    (
+        { className, align = "center", sideOffset = 4, container, ...props },
+        ref,
+    ) => (
+        <PopoverPrimitive.Portal container={container}>
             <PopoverPrimitive.Content
                 ref={ref}
                 align={align}
@@ -27,4 +31,4 @@ const PopoverContent = React.forwardRef(
 );
 PopoverContent.displayName = PopoverPrimitive.Content.displayName;
 
-export { Popover, PopoverTrigger, PopoverContent };
+export { Popover, PopoverTrigger, PopoverContent, PopoverPortal };

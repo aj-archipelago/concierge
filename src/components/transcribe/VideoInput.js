@@ -6,7 +6,7 @@ import {
     Loader2Icon,
     UploadIcon,
 } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import config from "../../../config";
 import { ServerContext, AuthContext } from "../../App";
@@ -17,8 +17,7 @@ import {
     AUDIO_EXTENSIONS,
     MEDIA_MIME_TYPES,
 } from "../../utils/mediaUtils";
-import { uploadFileToMediaHelper } from "../../utils/fileUploadUtils";
-import { createUserGlobalStorageTarget } from "../../utils/storageTargets";
+import { uploadTranscriptionFile } from "../../utils/transcriptionUpload";
 import { isYoutubeUrl } from "../../utils/urlUtils";
 import VideoSelector from "./VideoSelector";
 
@@ -60,21 +59,23 @@ export const isCloudStorageUrl = (url) => {
     );
 };
 
-export const checkVideoUrl = async (url) => {
+export const checkVideoUrl = async (url, { verified = false, signal } = {}) => {
     // Early return for YouTube URLs
     if (isYoutubeUrl(url)) {
         return true;
     }
 
     let video = null;
+    let metadataTimeout;
+    let onAbort;
     try {
         const isCloudUrl = isCloudStorageUrl(url);
 
-        if (!isCloudUrl) {
+        if (!isCloudUrl && !verified) {
             try {
                 const response = await fetch(url, { method: "HEAD" });
                 const contentType = response.headers.get("content-type");
-                if (!contentType || !contentType.startsWith("video/")) {
+                if (!contentType || !/^(video|audio)\//.test(contentType)) {
                     return false;
                 }
             } catch (error) {
@@ -92,11 +93,21 @@ export const checkVideoUrl = async (url) => {
         video.crossOrigin = "anonymous";
 
         const durationPromise = new Promise((resolve, reject) => {
+            onAbort = () => reject(new Error("URL validation canceled"));
+            if (signal?.aborted) {
+                onAbort();
+                return;
+            }
+            signal?.addEventListener("abort", onAbort, { once: true });
+            metadataTimeout = setTimeout(() => {
+                if (verified || isCloudUrl) resolve(0);
+                else reject(new Error("Media metadata timed out"));
+            }, 5000);
             video.onloadedmetadata = () => {
                 resolve(video.duration);
             };
             video.onerror = (e) => {
-                if (isCloudUrl) {
+                if (isCloudUrl || verified) {
                     resolve(0);
                 } else {
                     console.error("❌ Video loading error:", e);
@@ -105,7 +116,21 @@ export const checkVideoUrl = async (url) => {
             };
         });
 
-        video.src = url;
+        let safeUrl;
+        try {
+            const parsed = new URL(url);
+            if (
+                parsed.protocol !== "https:" &&
+                parsed.protocol !== "http:" &&
+                parsed.protocol !== "blob:"
+            ) {
+                return false;
+            }
+            safeUrl = parsed.href;
+        } catch {
+            return false;
+        }
+        video.src = safeUrl;
 
         const duration = await durationPromise;
         if (duration > 0) {
@@ -117,11 +142,18 @@ export const checkVideoUrl = async (url) => {
         }
         return true;
     } catch (error) {
+        if (signal?.aborted) return false;
         console.error("Error checking video URL:", error);
         return error.message || false;
     } finally {
+        clearTimeout(metadataTimeout);
+        signal?.removeEventListener("abort", onAbort);
         // Clean up
         if (video) {
+            video.onloadedmetadata = null;
+            video.onerror = null;
+            video.removeAttribute?.("src");
+            video.load?.();
             video.remove();
         }
     }
@@ -144,14 +176,32 @@ function VideoInput({
     // Use default user contextId (not :chat, so they don't appear in chat file collections)
     const contextId = user?.contextId;
     const [uploadProgress, setUploadProgress] = useState(0);
+    const [confirmingUpload, setConfirmingUpload] = useState(false);
+    const uploadController = useRef(null);
+    const urlController = useRef(null);
+    const [validatingUrl, setValidatingUrl] = useState(false);
+    const [urlError, setUrlError] = useState(null);
+    const isMounted = useRef(false);
+    useEffect(() => {
+        isMounted.current = true;
+        return () => {
+            isMounted.current = false;
+            uploadController.current?.abort();
+            urlController.current?.abort();
+        };
+    }, []);
     const { direction } = useContext(LanguageContext);
     const [durationWarning, setDurationWarning] = useState(null);
 
     // Function to handle file upload and post it to the API
     const handleFileUpload = async (event) => {
+        urlController.current?.abort();
+        setValidatingUrl(false);
+        setUrlError(null);
         setFileUploading(true);
         setFileUploadError(null);
         setUploadProgress(0);
+        setConfirmingUpload(false);
         setUrl("");
         setDurationWarning(null);
         onUploadStart?.(); // Notify parent that upload is starting
@@ -181,6 +231,7 @@ function VideoInput({
     };
 
     const processFileUpload = async (file) => {
+        if (!isMounted.current) return;
         setFileUploading(true);
 
         // Add file type validation using the imported MIME types
@@ -228,15 +279,20 @@ function VideoInput({
             return;
         }
 
-        // Upload file using shared utility
+        // Keep upload recovery scoped to this attempt and cancel it on close.
+        uploadController.current?.abort();
+        const controller = new AbortController();
+        uploadController.current = controller;
         try {
-            const data = await uploadFileToMediaHelper(file, {
-                storageTarget: createUserGlobalStorageTarget(contextId),
-                checkHash: true,
+            const data = await uploadTranscriptionFile(file, {
+                contextId,
+                signal: controller.signal,
+                onRecovery: () => setConfirmingUpload(true),
                 onProgress: setUploadProgress,
                 serverUrl: config.endpoints.mediaHelper(serverUrl),
             });
 
+            if (controller.signal.aborted) return;
             const fileUrl = data.url || "";
             setUrl(fileUrl);
             setVideoInformation({
@@ -246,6 +302,7 @@ function VideoInput({
             setFileUploading(false);
             onUploadComplete?.(); // Notify parent that upload is complete
         } catch (error) {
+            if (controller.signal.aborted) return;
             console.error("File upload error:", error);
             setFileUploadError({
                 message:
@@ -257,30 +314,74 @@ function VideoInput({
     };
 
     const handleUrlValidation = async () => {
+        if (urlController.current && !urlController.current.signal.aborted)
+            return;
+        setUrlError(null);
         if (!isValidUrl(url)) {
             setShowVideoSelector(true);
             return;
         }
 
-        const result = await checkVideoUrl(url);
-        if (result === true) {
-            if (isYoutubeUrl(url)) {
-                setShowVideoSelector(true);
-            } else {
+        if (isYoutubeUrl(url)) {
+            setShowVideoSelector(true);
+            return;
+        }
+        const controller = new AbortController();
+        urlController.current = controller;
+        setValidatingUrl(true);
+        try {
+            let mediaUrl = url.trim();
+            let verified = false;
+            if (!isCloudStorageUrl(mediaUrl)) {
+                const response = await fetch("/api/transcribe/source", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url: mediaUrl }),
+                    signal: controller.signal,
+                });
+                if (!response.ok) throw new Error("Media source unavailable");
+                const source = await response.json();
+                if (!source.url) throw new Error("Media source unavailable");
+                mediaUrl = source.url;
+                verified = true;
+            }
+            if (controller.signal.aborted) return;
+            const result = await checkVideoUrl(mediaUrl, {
+                verified,
+                signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+            if (result === true) {
+                setUrl(mediaUrl);
                 setVideoInformation({
-                    videoUrl: url,
+                    videoUrl: mediaUrl,
                     transcriptionUrl: null,
                 });
+            } else if (typeof result === "object" && result.warning) {
+                setDurationWarning({
+                    message: t(result.message),
+                    url: mediaUrl,
+                });
+            } else {
+                throw new Error("Media source unavailable");
             }
-        } else if (typeof result === "object" && result.warning) {
-            setDurationWarning({ message: result.message, url });
-        } else {
-            setShowVideoSelector(true);
+        } catch {
+            if (!controller.signal.aborted)
+                setUrlError(
+                    t(
+                        "Unable to open this media link. Check that it is public and has not expired, or upload the file.",
+                    ),
+                );
+        } finally {
+            if (urlController.current === controller) {
+                urlController.current = null;
+                if (isMounted.current) setValidatingUrl(false);
+            }
         }
     };
 
     return (
-        <div className="flex flex-col gap-2 mb-5">
+        <div dir={direction} className="flex flex-col gap-2 mb-5">
             {durationWarning ? (
                 <div className="border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-gray-900/95 p-4 rounded-md mb-4">
                     <p className="text-amber-800 dark:text-amber-300 mb-3">
@@ -299,6 +400,7 @@ function VideoInput({
                                 if (durationWarning.file) {
                                     processFileUpload(durationWarning.file);
                                 } else if (durationWarning.url) {
+                                    setUrl(durationWarning.url);
                                     setVideoInformation({
                                         videoUrl: durationWarning.url,
                                         transcriptionUrl:
@@ -318,8 +420,9 @@ function VideoInput({
                     <div className="flex items-center gap-2 text-sm text-gray-500">
                         <Loader2Icon className="w-4 h-4 animate-spin" />
                         <span>
-                            {t("Processing media...")}{" "}
-                            {Math.round(uploadProgress)}%
+                            {confirmingUpload
+                                ? t("Confirming your upload...")
+                                : `${t("Processing media...")} ${Math.round(uploadProgress)}%`}
                         </span>
                     </div>
                 </div>
@@ -382,6 +485,9 @@ function VideoInput({
                             type="text"
                             size="sm"
                             onChange={(e) => {
+                                urlController.current?.abort();
+                                setValidatingUrl(false);
+                                setUrlError(null);
                                 setUrl(e.target.value);
                             }}
                             onKeyDown={(e) => {
@@ -392,14 +498,27 @@ function VideoInput({
                         />
                     </div>
 
+                    {urlError && (
+                        <p
+                            role="alert"
+                            className="text-sm text-red-600 dark:text-red-400 break-words"
+                        >
+                            {urlError}
+                        </p>
+                    )}
+
                     <div className="url-loading-row flex gap-2 items-center grow ">
                         <button
-                            disabled={!url}
-                            className="lb-primary flex gap-1 ps-4 pe-3 items-center"
+                            disabled={!url || validatingUrl}
+                            className="lb-primary min-h-10 flex gap-1 ps-4 pe-3 items-center"
                             onClick={handleUrlValidation}
                         >
-                            {t("Next")}{" "}
-                            {direction === "rtl" ? (
+                            {validatingUrl
+                                ? t("Checking media link...")
+                                : t("Next")}{" "}
+                            {validatingUrl ? (
+                                <Loader2Icon className="w-4 h-4 animate-spin" />
+                            ) : direction === "rtl" ? (
                                 <ArrowLeftIcon className="w-4 h-4" />
                             ) : (
                                 <ArrowRightIcon className="w-4 h-4" />

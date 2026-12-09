@@ -23,7 +23,7 @@ function postAtlassianOAuthResult(message) {
     window.close();
 }
 
-export default function ConnectJiraButton({ clientSecret, onTokenChange }) {
+export default function ConnectJiraButton({ onTokenChange }) {
     // read parameter code and state from querystring
     const searchParams = useSearchParams();
     const [code, setCode] = useState(searchParams.get("code"));
@@ -93,7 +93,6 @@ export default function ConnectJiraButton({ clientSecret, onTokenChange }) {
                 const response = await axios.post("/api/jira/auth/token", {
                     grant_type: "refresh_token",
                     client_id: clientId,
-                    client_secret: clientSecret,
                     refresh_token: refreshToken,
                     redirect_uri: redirectUri,
                     scope: "offline_access",
@@ -121,7 +120,7 @@ export default function ConnectJiraButton({ clientSecret, onTokenChange }) {
                 setRefreshToken(null);
             }
         },
-        [clientId, clientSecret, onTokenChange, redirectUri],
+        [clientId, onTokenChange, redirectUri],
     );
 
     // Handle MCP / applet OAuth callback: exchange code server-side, save to DB, notify opener
@@ -137,7 +136,12 @@ export default function ConnectJiraButton({ clientSecret, onTokenChange }) {
         fetch("/api/auth/atlassian/exchange", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code, redirectUri, isMcp21 }),
+            body: JSON.stringify({
+                code,
+                redirectUri,
+                isMcp21,
+                isLegacyMcp: isMcp,
+            }),
         })
             .then((res) => res.json())
             .then((data) => {
@@ -209,7 +213,7 @@ export default function ConnectJiraButton({ clientSecret, onTokenChange }) {
 
         if (code && redirectUri) {
             // Exchange the code via the server-side exchange endpoint.
-            // This persists the token to the DB (as atlassian_api) so
+            // This persists the direct API grant server-side so
             // the applet SDK can access it for direct Jira API calls.
             fetch("/api/auth/atlassian/exchange", {
                 method: "POST",

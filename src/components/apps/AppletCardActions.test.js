@@ -86,3 +86,15 @@ describe("AppletCardMenu", () => {
         expect(screen.getByRole("menuitem", { name: /Share/ })).toBeVisible();
     });
 });
+
+jest.mock("@/src/contexts/LanguageProvider", () => ({
+    LanguageContext: require("react").createContext({ direction: "ltr" }),
+}));
+
+jest.mock("@/src/hooks/useOpenAppletDiscussion", () => ({
+    __esModule: true,
+    default: () => ({
+        openDiscussion: jest.fn().mockResolvedValue(true),
+        isOpening: false,
+    }),
+}));

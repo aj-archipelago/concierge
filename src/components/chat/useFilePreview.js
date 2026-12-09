@@ -92,6 +92,28 @@ function getExtensionWithoutDot(value) {
     return value ? value.replace(/^\./, "").toLowerCase() : "";
 }
 
+function unwrapProxySourceUrl(value) {
+    if (!value || typeof value !== "string") return value;
+    if (
+        !value.startsWith("/api/image-proxy") &&
+        !value.startsWith("/api/text-proxy") &&
+        !value.includes("/api/image-proxy?") &&
+        !value.includes("/api/text-proxy?")
+    ) {
+        return value;
+    }
+    try {
+        const parsed = new URL(value, "http://localhost");
+        return (
+            parsed.searchParams.get("blobPath") ||
+            parsed.searchParams.get("url") ||
+            value
+        );
+    } catch {
+        return value;
+    }
+}
+
 function getMonacoLanguage(extension) {
     return (
         MONACO_LANGUAGE_BY_EXTENSION[getExtensionWithoutDot(extension)] || null
@@ -661,7 +683,8 @@ export function useFilePreview(src, filename, mimeType = null) {
             };
         }
 
-        const sourceExtension = src ? getExtension(src) : "";
+        const unwrappedSrc = src ? unwrapProxySourceUrl(src) : "";
+        const sourceExtension = unwrappedSrc ? getExtension(unwrappedSrc) : "";
         const filenameExtension = filename ? getExtension(filename) : "";
         const extension = sourceExtension || filenameExtension || null;
 

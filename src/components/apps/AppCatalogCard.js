@@ -2,7 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { AppWindow, Loader2 } from "lucide-react";
-import { getDownloadUrl } from "@/src/utils/fileDownloadUtils";
+import { useCachedThumbnail } from "@/src/utils/thumbnailCache";
 import { useEffect, useState } from "react";
 
 export const appCatalogIconButtonClass =
@@ -154,20 +154,17 @@ export default function AppCatalogCard({
     ]
         .filter(Boolean)
         .slice(0, isCompact ? 4 : 5);
-    const displayLightImageUrl =
-        imageLightUrl || imageUrl || imageDarkUrl
-            ? getDownloadUrl(imageLightUrl || imageUrl || imageDarkUrl)
-            : null;
-    const displayDarkImageUrl =
-        imageDarkUrl || imageUrl || imageLightUrl
-            ? getDownloadUrl(imageDarkUrl || imageUrl || imageLightUrl)
-            : null;
+    const rawLightImageUrl = imageLightUrl || imageUrl || imageDarkUrl || null;
+    const rawDarkImageUrl = imageDarkUrl || imageUrl || imageLightUrl || null;
     const detectedTheme = useAppCatalogTheme();
     const theme = themeOverride || detectedTheme;
-    const displayImageUrl =
+    const rawSelectedImageUrl =
         theme === "dark"
-            ? displayDarkImageUrl || displayLightImageUrl
-            : displayLightImageUrl || displayDarkImageUrl;
+            ? rawDarkImageUrl || rawLightImageUrl
+            : rawLightImageUrl || rawDarkImageUrl;
+    const displayImageUrl = useCachedThumbnail(rawSelectedImageUrl, {
+        width: isCompact || isSquare ? 320 : 480,
+    });
     const [failedImageUrls, setFailedImageUrls] = useState(() => new Set());
     const hasBackgroundImage =
         Boolean(displayImageUrl) && !failedImageUrls.has(displayImageUrl);

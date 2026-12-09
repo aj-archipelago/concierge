@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { getCurrentUser } from "../../../utils/auth";
 import App, { APP_STATUS } from "../../../models/app";
 import { resolveInstalledAppletRuntime } from "../../registry";
+import { readAppletViewMeta } from "../../../utils/appletViewMeta";
 
 function jsonNoStore(body, init = {}) {
     const response = NextResponse.json(body, init);
@@ -61,6 +62,7 @@ export async function GET(request, { params }) {
                 isWidgetFallback: runtime.isWidgetFallback === true,
             },
             app: app || null,
+            meta: await readAppletViewMeta(runtime.applet, user),
         });
     } catch (error) {
         console.error("Error fetching applet runtime:", error);

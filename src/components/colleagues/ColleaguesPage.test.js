@@ -124,129 +124,29 @@ beforeEach(() => {
         ],
     });
 });
-it("opens the team when there are no unread updates, even with existing tasks", () => {
-    mockSearch = "";
-    render(<ColleaguesPage />);
-    expect(
-        screen.getByRole("button", { name: "colleagues.team" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-        screen.getByRole("button", { name: /Noor.*Research/ }),
-    ).toBeInTheDocument();
-    expect(mockReplace).toHaveBeenCalledWith("/colleagues?view=team", {
-        scroll: false,
-    });
-});
-
-it("opens on reports when a task has an unread result, without clearing it", () => {
-    useAutomations.mockReturnValue({
-        data: [
-            {
-                _id: "task",
-                name: "Daily brief",
-                entityId: "noor",
-                lastRunAt: "2026-09-14T12:00:00Z",
-            },
-        ],
-    });
-    mockSearch = "";
-    render(<ColleaguesPage />);
-    expect(screen.getByTestId("colleague-automations")).toHaveTextContent(
-        "Daily brief",
-    );
-    expect(mockReplace).toHaveBeenCalledWith("/colleagues?view=recent", {
-        scroll: false,
-    });
-    expect(mockMarkRead).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "colleagues.team" }));
-    expect(mockPush).toHaveBeenCalledWith("/colleagues?view=team", {
-        scroll: false,
-    });
-});
-
-it("opens Recent for an unread colleague message without task results", () => {
-    mockSearch = "";
-    useInbox.mockReturnValue({
-        data: { requests: [{ type: "colleague-message", read: false }] },
-    });
-    render(<ColleaguesPage />);
-    expect(mockReplace).toHaveBeenCalledWith("/colleagues?view=recent", {
-        scroll: false,
-    });
-    expect(
-        screen.getByLabelText("colleagues.newUpdatesCount"),
-    ).toHaveTextContent("1");
-});
-
-it("opens Team when results and colleague messages have already been read", () => {
-    mockSearch = "";
-    const lastRunAt = "2026-09-14T12:00:00Z";
-    useAutomations.mockReturnValue({ data: [{ _id: "task", lastRunAt }] });
-    useAutomationReadReceipts.mockReturnValue({
-        data: { task: lastRunAt },
-        markRead: mockMarkRead,
-    });
-    useInbox.mockReturnValue({
-        data: {
-            requests: [
-                { type: "colleague-message", read: true },
-                { type: "share-request", read: false },
-            ],
-        },
-    });
-    render(<ColleaguesPage />);
-    expect(mockReplace).toHaveBeenCalledWith("/colleagues?view=team", {
-        scroll: false,
-    });
-});
-
-it.each(["tasks", "inbox"])(
-    "waits for %s to load before choosing an empty landing view",
-    (loadingSource) => {
+it.each([true, false])(
+    "Tasks is the stable landing page regardless of unread work (%s)",
+    (unread) => {
         mockSearch = "";
-        if (loadingSource === "tasks")
-            useAutomations.mockReturnValue({ isLoading: true });
-        else useInbox.mockReturnValue({ isLoading: true });
-        const { rerender } = render(<ColleaguesPage />);
-        expect(screen.getByRole("status")).toHaveTextContent("Loading...");
-        expect(mockReplace).not.toHaveBeenCalled();
-        useAutomations.mockReturnValue({ data: [] });
-        useInbox.mockReturnValue({ data: { requests: [] } });
-        rerender(<ColleaguesPage />);
-        expect(mockReplace).toHaveBeenCalledWith("/colleagues?view=team", {
-            scroll: false,
-        });
-    },
-);
-
-it.each(["recent", "tasks", "team"])(
-    "keeps an explicit %s view while notifications change",
-    (view) => {
-        mockSearch = `view=${view}`;
         useInbox.mockReturnValue({
-            data: { requests: [{ type: "colleague-message", read: false }] },
+            data: { requests: [{ type: "colleague-message", read: !unread }] },
         });
-        const { rerender } = render(<ColleaguesPage />);
-        useInbox.mockReturnValue({ data: { requests: [] } });
-        rerender(<ColleaguesPage />);
-        expect(
-            screen.getByRole("button", {
-                name:
-                    view === "tasks"
-                        ? "colleagues.allTasks"
-                        : `colleagues.${view}`,
-            }),
-        ).toHaveAttribute("aria-pressed", "true");
+        render(<ColleaguesPage />);
+        expect(screen.getByTestId("colleague-automations")).toBeInTheDocument();
         expect(mockReplace).not.toHaveBeenCalled();
+        expect(mockMarkRead).not.toHaveBeenCalled();
     },
 );
-
-it("opens a colleague task within the shared results view", () => {
+it("keeps an explicit legacy assistant link", () => {
+    mockSearch = "view=team&entity=noor";
     render(<ColleaguesPage />);
-    fireEvent.click(screen.getByRole("button", { name: /Daily brief/ }));
-    expect(mockPush).toHaveBeenCalledWith(
-        "/colleagues?view=tasks&entity=noor&assignee=noor&automation=task",
-        { scroll: false },
+    expect(screen.getByRole("heading", { name: "Noor" })).toBeInTheDocument();
+});
+it("opens a task using the canonical route while retaining its record ID", () => {
+    render(<ColleaguesPage />);
+    expect(screen.getByRole("link", { name: /Daily brief/ })).toHaveAttribute(
+        "href",
+        "/tasks?automation=task",
     );
 });
 it("opens an archived colleague profile when navigating from a report in the same page", () => {
@@ -292,7 +192,9 @@ it("opens normal chat targeted to the colleague", async () => {
 it("pauses tasks without removing chat", async () => {
     mockSave.mockResolvedValue({ ...colleague, status: "paused" });
     render(<ColleaguesPage />);
-    fireEvent.click(screen.getByRole("tab", { name: "colleagues.options" }));
+    fireEvent.click(
+        screen.getByText("assistantProfile.manage", { selector: "span" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "colleagues.pause" }));
     await waitFor(() =>
         expect(mockSave).toHaveBeenCalledWith({ id: "noor", status: "paused" }),
@@ -332,11 +234,10 @@ it("keeps personal controls on its own card and opens memory for the selected co
     ).not.toBeInTheDocument();
     mockSearch = "view=team&entity=noor";
     rerender(<ColleaguesPage />);
-    fireEvent.click(screen.getByRole("tab", { name: "colleagues.memory" }));
+    fireEvent.click(screen.getByText("Memory", { selector: "span" }));
     expect(screen.getByTestId("memory-context")).toHaveTextContent(
         "noor-private-memory",
     );
-    fireEvent.click(screen.getByRole("tab", { name: "colleagues.options" }));
     expect(screen.getByTestId("entity-options")).toHaveTextContent("noor");
 });
 
@@ -350,7 +251,7 @@ it("opens Team as a directory without an automatic profile selection", () => {
         screen.queryByRole("button", { name: "colleagues.chat" }),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Noor.*Research/ }));
-    expect(mockPush).toHaveBeenCalledWith("/colleagues?view=team&entity=noor", {
+    expect(mockPush).toHaveBeenCalledWith("/assistants?view=team&entity=noor", {
         scroll: false,
     });
 });
@@ -358,9 +259,7 @@ it("opens Team as a directory without an automatic profile selection", () => {
 it("starts a new task with the colleague chosen in the task filter", () => {
     mockSearch = "view=tasks&assignee=noor";
     render(<ColleaguesPage />);
-    fireEvent.click(
-        screen.getByRole("button", { name: "colleagues.giveTask" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "taskDesk.newTask" }));
     expect(screen.getByTestId("task-colleague")).toHaveTextContent("noor");
 });
 
@@ -378,11 +277,44 @@ it("renders materials once and hides owner lifecycle controls from shared viewer
     });
     render(<ColleaguesPage />);
     expect(screen.getAllByTestId("assistant-resources")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("tab", { name: "colleagues.options" }));
+    expect(
+        screen.queryByText("assistantProfile.manage"),
+    ).not.toBeInTheDocument();
     expect(
         screen.queryByRole("button", { name: "colleagues.pause" }),
     ).not.toBeInTheDocument();
     expect(
         screen.queryByRole("button", { name: "colleagues.archive" }),
     ).not.toBeInTheDocument();
+});
+
+it("shows useful preferences without empty expandable sections for a catalog assistant", () => {
+    useColleagues.mockReturnValue({
+        data: [
+            {
+                ...colleague,
+                kind: "shared",
+                isOwner: false,
+                editable: false,
+                instructions: "",
+                useMemory: false,
+                memoryContextId: null,
+            },
+        ],
+    });
+    render(<ColleaguesPage />);
+    expect(screen.getByTestId("entity-options")).toHaveTextContent("noor");
+    for (const label of [
+        "assistantProfile.role",
+        "colleagues.materials",
+        "Memory",
+        "assistantProfile.manage",
+    ]) {
+        expect(
+            screen.queryByText(label, { selector: "span" }),
+        ).not.toBeInTheDocument();
+    }
+    expect(
+        screen.getByRole("button", { name: "assistantProfile.connections" }),
+    ).toBeInTheDocument();
 });

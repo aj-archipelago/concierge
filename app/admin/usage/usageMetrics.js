@@ -37,6 +37,16 @@ function computeBucketCost(row, pricing) {
     let cost = 0;
     let pricedTokens = 0;
     let complete = true;
+    const promptTokens =
+        getUsageValue(row, "input_tokens") +
+        getUsageValue(row, "cache_read_input_tokens") +
+        getUsageValue(row, "cache_creation_input_tokens");
+    if (promptTokens >= pricing.longContext?.minInputTokens) {
+        if (row.requests === 1)
+            pricing = { ...pricing, ...pricing.longContext };
+        // Aggregates lose per-request prompt sizes. Report the base-rate subtotal as partial.
+        else complete = false;
+    }
     for (const [field, rate] of Object.entries(rates)) {
         const tokens = getUsageValue(row, field);
         if (tokens <= 0) continue;
@@ -47,7 +57,25 @@ function computeBucketCost(row, pricing) {
         pricedTokens += tokens;
         cost += (tokens / 1_000_000) * pricing[rate];
     }
-    return { cost: !complete && !pricedTokens ? null : cost, complete };
+    let missingWriteRequests = 0;
+    const change = pricing.cacheWriteChange;
+    if (change) {
+        for (const [day, usage] of Object.entries(
+            row.cache_write_by_day || {},
+        )) {
+            if (day >= change.effectiveDate) {
+                cost +=
+                    (usage.tokens * (change.rate - pricing.cacheWrite)) /
+                    1_000_000;
+                missingWriteRequests += usage.unknown_requests;
+            }
+        }
+    }
+    return {
+        cost: !complete && !pricedTokens ? null : cost,
+        complete,
+        missingWriteRequests,
+    };
 }
 
 function getModelName(row) {
@@ -111,13 +139,14 @@ export function getUsageCostDetails(row, pricingMap) {
     const unpricedModels = new Set();
     for (const item of rows) {
         const model = getModelName(item);
-        const { cost: amount, complete: bucketsComplete } = computeBucketCost(
-            item,
-            resolvePricing(model, pricingMap),
-        );
+        const {
+            cost: amount,
+            complete: bucketsComplete,
+            missingWriteRequests = 0,
+        } = computeBucketCost(item, resolvePricing(model, pricingMap));
         const missingRequests = !bucketsComplete
             ? item?.requests || 0
-            : item?.unbucketed_requests || 0;
+            : (item?.unbucketed_requests || 0) + missingWriteRequests;
         if (
             (!bucketsComplete &&
                 (computeTotalTokens(item) > 0 || item?.requests > 0)) ||
@@ -129,6 +158,7 @@ export function getUsageCostDetails(row, pricingMap) {
         if (
             amount != null &&
             (!bucketsComplete ||
+                missingWriteRequests > 0 ||
                 !missingRequests ||
                 item?.requests > missingRequests)
         ) {

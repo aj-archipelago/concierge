@@ -33,11 +33,14 @@ export function useIdleConversationOpening({
     hasIntent,
     inputRef,
     language,
+    appletContext,
     onStateChange,
     onCommitted,
 }) {
     const callbacks = useRef({ onStateChange, onCommitted });
     callbacks.current = { onStateChange, onCommitted };
+    const appletId = appletContext?.appletId;
+    const appletViewMode = appletContext?.viewMode;
 
     useEffect(() => {
         if (!chatId || !enabled || !ready || wasHandled(chatId)) return;
@@ -103,6 +106,14 @@ export function useIdleConversationOpening({
                         token,
                         entityId,
                         language,
+                        ...(appletId
+                            ? {
+                                  appletContext: {
+                                      appletId,
+                                      viewMode: appletViewMode,
+                                  },
+                              }
+                            : {}),
                         timezone:
                             Intl.DateTimeFormat().resolvedOptions().timeZone,
                     }),
@@ -199,5 +210,7 @@ export function useIdleConversationOpening({
         hasIntent,
         inputRef,
         language,
+        appletId,
+        appletViewMode,
     ]);
 }

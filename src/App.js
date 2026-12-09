@@ -86,7 +86,13 @@ function getUserStateSignature(value) {
     return JSON.stringify(value);
 }
 
-function BootstrapScreen({ language, state, isRetrying, onRetry }) {
+function BootstrapScreen({
+    language,
+    state,
+    errorMessageKey,
+    isRetrying,
+    onRetry,
+}) {
     const isError = state === "error";
     const t = (key) => i18next.t(key, { lng: language });
 
@@ -114,11 +120,7 @@ function BootstrapScreen({ language, state, isRetrying, onRetry }) {
                     )}
                 </h1>
                 <p className="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-400">
-                    {t(
-                        isError
-                            ? "bootstrap.errorMessage"
-                            : "bootstrap.loadingMessage",
-                    )}
+                    {t(isError ? errorMessageKey : "bootstrap.loadingMessage")}
                 </p>
                 {isError && (
                     <button
@@ -351,6 +353,18 @@ const App = ({
             <BootstrapScreen
                 language={language}
                 state={bootstrapFailed ? "error" : "loading"}
+                errorMessageKey={
+                    currentUser && !apolloClient
+                        ? "bootstrap.clientError"
+                        : currentUserQuery.error?.response?.status === 503
+                          ? "bootstrap.serviceError"
+                          : currentUserQuery.error?.response?.status === 401 ||
+                              currentUserQuery.error?.message?.startsWith(
+                                  "Authentication required",
+                              )
+                            ? "bootstrap.sessionError"
+                            : "bootstrap.errorMessage"
+                }
                 isRetrying={isCurrentUserFetching}
                 onRetry={() => refetchCurrentUser?.()}
             />
@@ -372,6 +386,7 @@ const App = ({
                                     >
                                         <CurrentEntityProvider>
                                             <TourProvider
+                                                storageScope={currentUserId}
                                                 completed={
                                                     userState?.toursCompleted
                                                 }

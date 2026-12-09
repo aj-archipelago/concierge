@@ -46,15 +46,54 @@ describe("reasoningEffortI18n", () => {
         );
     });
 
-    it("deduplicates model metadata and preserves canonical order", () => {
+    it("deduplicates model metadata and preserves configured order", () => {
         const model = {
             supportedReasoningEfforts: ["high", "medium", "high", "low"],
         };
 
         expect(getReasoningEffortLevelsForModel(model)).toEqual([
+            "high",
+            "medium",
+            "low",
+        ]);
+    });
+});
+
+it("preserves every configured level and maps requests above a model's ceiling", () => {
+    const six = {
+        supportedReasoningEfforts: [
+            "none",
             "low",
             "medium",
             "high",
-        ]);
-    });
+            "xhigh",
+            "max",
+            "ultra",
+        ],
+    };
+    expect(getReasoningEffortLevelsForModel(six)).toEqual(
+        six.supportedReasoningEfforts,
+    );
+    for (const level of six.supportedReasoningEfforts)
+        expect(normalizeReasoningEffortForModel(six, level)).toBe(level);
+    const capped = {
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffortMap: { xhigh: "high" },
+    };
+    expect(normalizeReasoningEffortForModel(capped, "xhigh")).toBe("high");
+    expect(normalizeReasoningEffortForModel(capped, "max")).toBe("high");
+    expect(normalizeReasoningEffortForModel(undefined, "max")).toBe("max");
+    expect(
+        normalizeReasoningEffortForModel(
+            { supportedReasoningEfforts: [] },
+            "max",
+        ),
+    ).toBeNull();
+});
+
+it("localizes the new familiar levels in English and Arabic", () => {
+    for (const value of ["minimal", "xhigh", "max"]) {
+        expect(en[reasoningEffortLevelLabelKey(value)]).toBeTruthy();
+        expect(ar[reasoningEffortLevelLabelKey(value)]).toBeTruthy();
+    }
 });

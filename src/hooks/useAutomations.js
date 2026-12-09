@@ -57,6 +57,8 @@ export function useAutomations() {
             const { data } = await axios.get("/api/automations");
             return data.automations || [];
         },
+        refetchInterval: 15000,
+        refetchIntervalInBackground: false,
     });
 }
 

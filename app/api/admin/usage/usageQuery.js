@@ -148,6 +148,32 @@ export function buildSlicePipeline({
                         ],
                     },
                 },
+                // An explicit zero means the provider/route ruled out a cache write.
+                // Total-only events already count toward unbucketed_requests.
+                unreported_write_requests: {
+                    $sum: {
+                        $cond: [
+                            {
+                                $and: [
+                                    { $gt: ["$input_tokens", 0] },
+                                    {
+                                        $eq: [
+                                            {
+                                                $ifNull: [
+                                                    "$cache_creation_input_tokens",
+                                                    null,
+                                                ],
+                                            },
+                                            null,
+                                        ],
+                                    },
+                                ],
+                            },
+                            1,
+                            0,
+                        ],
+                    },
+                },
                 // Keep unknown legacy requests separate from known bucket costs.
                 unbucketed_requests: {
                     $sum: {
@@ -177,6 +203,18 @@ export function buildSlicePipeline({
 function add(target, row) {
     for (const field of FIELDS)
         target[field] = (target[field] || 0) + (row[field] || 0);
+    // Daily totals preserve the Vertex rate boundary when the UI groups by key,
+    // model or month. Only Gemini models need these extra buckets.
+    if (
+        row._id.model?.startsWith("gemini-") &&
+        (row.cache_creation_input_tokens || row.unreported_write_requests)
+    ) {
+        const day = row._id.bucket.slice(0, 10);
+        const byDay = (target.cache_write_by_day ??= {});
+        const totals = (byDay[day] ??= { tokens: 0, unknown_requests: 0 });
+        totals.tokens += row.cache_creation_input_tokens || 0;
+        totals.unknown_requests += row.unreported_write_requests || 0;
+    }
 }
 
 export function groupUsageRows(rows, groupBy) {

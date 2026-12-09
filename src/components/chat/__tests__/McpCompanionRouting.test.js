@@ -71,3 +71,19 @@ describe("one connector form for computer and cloud tools", () => {
         expect(LocalComputers.mock.calls.at(-1)[0].intent).toBeNull();
     });
 });
+
+jest.mock("../../../hooks/useConnectorCatalog", () => ({
+    __esModule: true,
+    default: () => ({
+        catalog: {
+            providers: [
+                "google",
+                "atlassian",
+                "slack",
+                "github",
+                "custom",
+                "companion",
+            ].map((id) => ({ id, available: true, status: "ready" })),
+        },
+    }),
+}));

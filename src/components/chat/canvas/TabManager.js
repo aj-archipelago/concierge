@@ -2,6 +2,8 @@
 
 import React from "react";
 import ArticleTabContent from "./ArticleTabContent";
+import DeliveredHtmlPreview from "./DeliveredHtmlPreview";
+import { teamPreviewUrl } from "./CanvasBrowserLink";
 import HtmlPreviewTabContent from "./HtmlPreviewTabContent";
 import FilePreviewTabContent from "./FilePreviewTabContent";
 import EmptyTabContent from "./EmptyTabContent";
@@ -65,19 +67,27 @@ export default function TabManager({
                         );
                         break;
                     case "html":
-                        inner = (
-                            <HtmlPreviewTabContent
-                                tabId={tab.id}
-                                initialContent={content}
-                                onContentChange={onTabUpdate}
-                                isActive={isActive}
-                                onCloseCanvas={onCloseCanvas}
-                                onBrowseFiles={() =>
-                                    onTabUpdate(tab.id, { type: "empty" })
-                                }
-                                editorLayout={editorLayout}
-                            />
-                        );
+                        inner =
+                            content.deliveredHtml ||
+                            teamPreviewUrl(content.url) ? (
+                                <DeliveredHtmlPreview
+                                    file={content}
+                                    isActive={isActive}
+                                    onClose={onCloseCanvas}
+                                />
+                            ) : (
+                                <HtmlPreviewTabContent
+                                    tabId={tab.id}
+                                    initialContent={content}
+                                    onContentChange={onTabUpdate}
+                                    isActive={isActive}
+                                    onCloseCanvas={onCloseCanvas}
+                                    onBrowseFiles={() =>
+                                        onTabUpdate(tab.id, { type: "empty" })
+                                    }
+                                    editorLayout={editorLayout}
+                                />
+                            );
                         break;
                     case "file":
                         inner = (

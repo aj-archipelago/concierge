@@ -1,3 +1,4 @@
+import { recordRouteFailure } from "../../utils/route-failure.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../utils/auth";
 import { headers } from "next/headers";
@@ -85,14 +86,19 @@ export async function GET(request) {
 
         return NextResponse.json(response);
     } catch (error) {
-        return NextResponse.json(
-            {
-                success: false,
-                error: error.message,
-                authenticated: false,
-                timestamp: new Date().toISOString(),
-            },
-            { status: 500 },
+        return recordRouteFailure(
+            NextResponse.json(
+                {
+                    success: false,
+                    error: error.message,
+                    authenticated: false,
+                    timestamp: new Date().toISOString(),
+                },
+                { status: 500 },
+            ),
+            request,
+            "/api/auth/status",
+            error,
         );
     }
 }

@@ -1,5 +1,8 @@
 "use client";
 
+import Link from "next/link";
+import ConnectorCard from "./ConnectorCard";
+import useConnectorCatalog from "../../hooks/useConnectorCatalog";
 import React, { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,17 +14,26 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { MCP_PRESETS, FEATURED_PRESET_IDS } from "../../utils/mcpPresets";
-import { Plug, Trash2, ExternalLink, Plus } from "lucide-react";
+import { Plug, ExternalLink, Plus } from "lucide-react";
 import classNames from "../../../app/utils/class-names";
 import { useMcpServers } from "../../hooks/useMcpServers";
 import { getConnectorIcon } from "../icons/ConnectorIcons";
 import { LanguageContext } from "../../contexts/LanguageProvider";
+import OverflowScrollArea from "../OverflowScrollArea";
 import LocalComputers from "./LocalComputers";
+import GoogleDriveConnection from "./GoogleDriveConnection";
 import { usesCompanion } from "../../utils/mcpConnectionRoute";
 
 export function McpConfigContent({ autoFetch = true } = {}) {
     const { t } = useTranslation();
     const { direction } = useContext(LanguageContext);
+    const {
+        catalog,
+        error: catalogError,
+        refresh: refreshCatalog,
+    } = useConnectorCatalog({ autoFetch });
+    const provider = (id) =>
+        catalog?.providers?.find((entry) => entry.id === id);
     const [tokenInput, setTokenInput] = useState({});
     const [showTokenInput, setShowTokenInput] = useState({});
     const [showCustomForm, setShowCustomForm] = useState(false);
@@ -78,7 +90,9 @@ export function McpConfigContent({ autoFetch = true } = {}) {
         }
     };
 
-    const configuredServerIds = Object.keys(mcpServers);
+    const configuredServerIds = Object.keys(mcpServers).filter(
+        (id) => !FEATURED_PRESET_IDS.includes(id) && id !== "atlassian_api",
+    );
     const canSubmitCustomServer = Boolean(
         customForm.name.trim() && customForm.url.trim(),
     );
@@ -86,15 +100,49 @@ export function McpConfigContent({ autoFetch = true } = {}) {
     return (
         <div
             dir={direction}
-            className="space-y-4 text-gray-900 dark:text-gray-100 [&_button]:min-h-10"
+            className="space-y-4 text-gray-900 dark:text-gray-100 [&_button]:min-h-10 [&_input]:min-h-10"
         >
-            <LocalComputers
-                intent={companionIntent}
-                onIntentHandled={() => setCompanionIntent(null)}
-            />
+            <div className="space-y-3">
+                <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">
+                    {t("connector_user_intro")}
+                </p>
+                <div className="flex flex-wrap gap-3 text-sm">
+                    <Link
+                        className="inline-flex min-h-10 items-center text-blue-700 underline dark:text-blue-300"
+                        href="/help/guides/using-connectors"
+                    >
+                        {t("connector_help_link")}
+                    </Link>
+                    {catalog?.canAdminister && (
+                        <Link
+                            className="inline-flex min-h-10 items-center text-blue-700 underline dark:text-blue-300"
+                            href="/admin/connectors"
+                        >
+                            {t("connector_admin_title")}
+                        </Link>
+                    )}
+                </div>
+                {catalogError && (
+                    <div
+                        role="alert"
+                        className="text-sm text-red-700 dark:text-red-300"
+                    >
+                        {t("connector_settings_unavailable")}{" "}
+                        <Button variant="outline" onClick={refreshCatalog}>
+                            {t("Retry")}
+                        </Button>
+                    </div>
+                )}
+            </div>
+            <h4 className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+                {t("connector_cloud_services")}
+            </h4>
+            <GoogleDriveConnection autoFetch={autoFetch} />
             {error && (
                 <div className="rounded-md bg-red-50 dark:bg-red-900/20 px-3 py-2 text-sm text-red-700 dark:text-red-400">
-                    {error}
+                    {t(error, {
+                        defaultValue: t("connector_connection_failed"),
+                    })}
                 </div>
             )}
 
@@ -103,11 +151,11 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                     {t("Loading...")}
                 </div>
             ) : (
-                <div className="space-y-4" dir={direction}>
+                <div
+                    className="space-y-4 [&_button]:min-h-10 [&_input]:min-h-10"
+                    dir={direction}
+                >
                     <div>
-                        <h4 className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                            {t("Quick connect")}
-                        </h4>
                         <div className="space-y-2">
                             {FEATURED_PRESET_IDS.map((presetId) => {
                                 const preset = MCP_PRESETS[presetId];
@@ -121,58 +169,82 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                     preset.icon,
                                 );
                                 return (
-                                    <div
+                                    <ConnectorCard
                                         key={presetId}
-                                        className={classNames(
-                                            "rounded-xl border p-4",
-                                            "border-gray-200 dark:border-gray-600",
-                                            "bg-white dark:bg-gray-800",
-                                        )}
-                                    >
-                                        <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-                                            <div className="flex min-w-0 items-center gap-3">
-                                                <PresetIcon className="w-5 h-5 flex-shrink-0" />
-                                                <div>
-                                                    <div className="break-words text-sm font-medium text-gray-900 dark:text-gray-100">
-                                                        {preset.name}
-                                                    </div>
-                                                    <div className="text-xs leading-5 text-gray-500 dark:text-gray-400">
-                                                        {preset.descriptionKey
-                                                            ? t(
-                                                                  preset.descriptionKey,
-                                                              )
-                                                            : preset.description}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <Button
-                                                size="default"
-                                                variant={
-                                                    isConnected
-                                                        ? "outline"
-                                                        : "default"
-                                                }
-                                                onClick={() =>
-                                                    handleConnectPreset(
-                                                        presetId,
-                                                    )
-                                                }
-                                            >
-                                                {isConnected ? (
-                                                    t("Connected")
-                                                ) : status === "expired" ? (
-                                                    <>
-                                                        <ExternalLink className="me-1 h-4 w-4" />
-                                                        {t("Reconnect")}
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <ExternalLink className="me-1 h-4 w-4" />
-                                                        {t("Connect")}
-                                                    </>
+                                        title={t(preset.name)}
+                                        description={t(preset.descriptionKey)}
+                                        icon={PresetIcon}
+                                        status={
+                                            !provider(presetId)
+                                                ? "loading"
+                                                : !provider(presetId).available
+                                                  ? provider(presetId).status
+                                                  : status
+                                        }
+                                        actions={
+                                            <>
+                                                <Button
+                                                    size="default"
+                                                    variant={
+                                                        isConnected
+                                                            ? "outline"
+                                                            : "default"
+                                                    }
+                                                    disabled={
+                                                        !provider(presetId)
+                                                            ?.available ||
+                                                        loading
+                                                    }
+                                                    onClick={() =>
+                                                        handleConnectPreset(
+                                                            presetId,
+                                                        )
+                                                    }
+                                                >
+                                                    <ExternalLink className="me-1 h-4 w-4" />
+                                                    {t(
+                                                        isConnected ||
+                                                            status === "expired"
+                                                            ? "Reconnect"
+                                                            : "Connect",
+                                                    )}
+                                                </Button>
+                                                {serverConfig && (
+                                                    <Button
+                                                        variant="outline"
+                                                        disabled={loading}
+                                                        onClick={() =>
+                                                            handleRemoveServer(
+                                                                presetId,
+                                                            )
+                                                        }
+                                                    >
+                                                        {t("Disconnect")}
+                                                    </Button>
                                                 )}
-                                            </Button>
-                                        </div>
+                                            </>
+                                        }
+                                    >
+                                        {provider(presetId) &&
+                                            !provider(presetId).available && (
+                                                <p className="text-sm text-gray-600 dark:text-gray-300">
+                                                    {t(
+                                                        provider(presetId)
+                                                            .status ===
+                                                            "disabled"
+                                                            ? "connector_disabled_help"
+                                                            : "connector_setup_help",
+                                                    )}
+                                                </p>
+                                            )}
+                                        {isConnected &&
+                                            provider(presetId)?.available && (
+                                                <p className="text-xs text-gray-600 dark:text-gray-300">
+                                                    {t(
+                                                        "connector_assistant_help",
+                                                    )}
+                                                </p>
+                                            )}
                                         {isTokenMode && (
                                             <div className="mt-3 space-y-2">
                                                 <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -246,11 +318,16 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                                 </div>
                                             </div>
                                         )}
-                                    </div>
+                                    </ConnectorCard>
                                 );
                             })}
                         </div>
                     </div>
+
+                    <LocalComputers
+                        intent={companionIntent}
+                        onIntentHandled={() => setCompanionIntent(null)}
+                    />
 
                     <div>
                         <div className="mb-2 flex items-center justify-between">
@@ -261,6 +338,7 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                 <Button
                                     size="default"
                                     variant="outline"
+                                    disabled={!provider("custom")?.available}
                                     onClick={() => setShowCustomForm(true)}
                                 >
                                     <Plus className="me-1 h-4 w-4" />
@@ -268,6 +346,13 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                 </Button>
                             )}
                         </div>
+                        <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">
+                            {t(
+                                provider("custom")?.status === "disabled"
+                                    ? "connector_disabled_help"
+                                    : "connector_custom_description",
+                            )}
+                        </p>
                         {showCustomForm && (
                             <div
                                 className={classNames(
@@ -374,7 +459,18 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                     <Button
                                         size="default"
                                         onClick={() => handleAddCustom(false)}
-                                        disabled={!canSubmitCustomServer}
+                                        disabled={
+                                            !canSubmitCustomServer ||
+                                            loading ||
+                                            !provider(
+                                                throughComputer ||
+                                                    usesCompanion(
+                                                        customForm.url,
+                                                    )
+                                                    ? "companion"
+                                                    : "custom",
+                                            )?.available
+                                        }
                                     >
                                         {t(
                                             usesCompanion(customForm.url) ||
@@ -390,11 +486,11 @@ export function McpConfigContent({ autoFetch = true } = {}) {
 
                     <div>
                         <h4 className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                            {t("Your connectors")}
+                            {t("connector_custom_connections")}
                         </h4>
                         {configuredServerIds.length === 0 ? (
                             <p className="text-xs leading-5 text-gray-500 dark:text-gray-400">
-                                {t("No connectors added yet.")}
+                                {t("connector_no_custom_servers")}
                             </p>
                         ) : (
                             <ul className="space-y-2">
@@ -406,78 +502,79 @@ export function McpConfigContent({ autoFetch = true } = {}) {
                                         config?.name ||
                                         serverId.replace(/^custom-/, "");
                                     const status = getConnectionStatus(config);
-                                    const statusLabel =
-                                        status === "connected"
-                                            ? config?.authType === "oauth2"
-                                                ? t("OAuth connected")
-                                                : t("Token available")
-                                            : status === "expired"
-                                              ? t("Token expired")
-                                              : preset
-                                                ? t("Not authenticated")
-                                                : t("No token");
-                                    const oauthActionLabel =
-                                        status === "connected"
-                                            ? t("Reconnect OAuth")
-                                            : t("Connect OAuth");
-
                                     return (
-                                        <li
-                                            key={serverId}
-                                            className={classNames(
-                                                "flex flex-col items-stretch justify-between gap-3 rounded-xl border p-3 sm:flex-row sm:items-center",
-                                                "border-gray-200 dark:border-gray-600",
-                                                "bg-gray-50 dark:bg-gray-800/50",
-                                            )}
-                                        >
-                                            <div className="flex flex-col min-w-0 flex-1">
-                                                <span className="text-sm font-medium truncate">
-                                                    {displayName}
-                                                </span>
-                                                {!preset && config?.url && (
-                                                    <span className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                                                        {config.url}
-                                                    </span>
-                                                )}
-                                                <span className="text-xs text-gray-500 dark:text-gray-400">
-                                                    {statusLabel}
-                                                </span>
-                                            </div>
-                                            <div className="flex flex-shrink-0 items-center justify-end gap-1 sm:ms-2">
-                                                {!preset && (
-                                                    <Button
-                                                        size="default"
-                                                        variant="outline"
-                                                        onClick={() =>
-                                                            handleConnectCustomServer(
-                                                                serverId,
-                                                            )
-                                                        }
-                                                    >
-                                                        <ExternalLink className="me-1 h-4 w-4" />
-                                                        {oauthActionLabel}
-                                                    </Button>
-                                                )}
-                                                <Button
-                                                    size="default"
-                                                    variant="ghost"
-                                                    aria-label={t(
-                                                        "Remove {{name}}",
-                                                        { name: displayName },
-                                                    )}
-                                                    className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/20"
-                                                    onClick={() =>
-                                                        handleRemoveServer(
-                                                            serverId,
-                                                        )
-                                                    }
+                                        <li key={serverId}>
+                                            <ConnectorCard
+                                                title={displayName}
+                                                icon={Plug}
+                                                status={
+                                                    provider("custom")
+                                                        ?.status === "disabled"
+                                                        ? "disabled"
+                                                        : status ===
+                                                            "disconnected"
+                                                          ? "configured"
+                                                          : status
+                                                }
+                                                actions={
+                                                    <>
+                                                        <Button
+                                                            variant="outline"
+                                                            disabled={
+                                                                !provider(
+                                                                    "custom",
+                                                                )?.available ||
+                                                                config?.disabled ||
+                                                                loading
+                                                            }
+                                                            onClick={() =>
+                                                                handleConnectCustomServer(
+                                                                    serverId,
+                                                                )
+                                                            }
+                                                        >
+                                                            <ExternalLink className="me-1 h-4 w-4" />
+                                                            {t(
+                                                                status ===
+                                                                    "connected"
+                                                                    ? "Reconnect"
+                                                                    : "Connect OAuth",
+                                                            )}
+                                                        </Button>
+                                                        <Button
+                                                            variant="outline"
+                                                            disabled={loading}
+                                                            onClick={() =>
+                                                                handleRemoveServer(
+                                                                    serverId,
+                                                                )
+                                                            }
+                                                        >
+                                                            {t("Disconnect")}
+                                                        </Button>
+                                                    </>
+                                                }
+                                            >
+                                                <p
+                                                    dir="ltr"
+                                                    className="break-all text-xs text-gray-600 dark:text-gray-300"
                                                 >
-                                                    <Trash2
-                                                        className="h-4 w-4"
-                                                        aria-hidden="true"
-                                                    />
-                                                </Button>
-                                            </div>
+                                                    {config?.url}
+                                                </p>
+                                                <p className="text-xs leading-5 text-gray-600 dark:text-gray-300">
+                                                    {t(
+                                                        status === "disabled" ||
+                                                            provider("custom")
+                                                                ?.status ===
+                                                                "disabled"
+                                                            ? "connector_disabled_help"
+                                                            : status ===
+                                                                "disconnected"
+                                                              ? "connector_public_server_help"
+                                                              : "connector_assistant_help",
+                                                    )}
+                                                </p>
+                                            </ConnectorCard>
                                         </li>
                                     );
                                 })}
@@ -497,9 +594,9 @@ export default function McpConfigDialog({ open, onOpenChange }) {
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent
                 dir={direction}
-                className="w-[calc(100vw-1rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+                className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden rounded-lg p-0 text-gray-900 dark:text-gray-100 sm:max-w-xl [&>button]:top-2 [&>button]:end-2 [&>button]:flex [&>button]:h-10 [&>button]:w-10 [&>button]:items-center [&>button]:justify-center"
             >
-                <DialogHeader>
+                <DialogHeader className="shrink-0 border-b border-gray-200 py-4 ps-5 pe-12 text-start dark:border-gray-700">
                     <DialogTitle className="flex items-center gap-2">
                         <Plug className="h-5 w-5" />
                         {t("Connectors")}
@@ -508,7 +605,13 @@ export default function McpConfigDialog({ open, onOpenChange }) {
                         {t("mcp_dialog_description")}
                     </DialogDescription>
                 </DialogHeader>
-                {open && <McpConfigContent />}
+                <OverflowScrollArea
+                    label={t("Connectors")}
+                    className="flex-1"
+                    viewportClassName="p-4 sm:p-5"
+                >
+                    {open && <McpConfigContent />}
+                </OverflowScrollArea>
             </DialogContent>
         </Dialog>
     );

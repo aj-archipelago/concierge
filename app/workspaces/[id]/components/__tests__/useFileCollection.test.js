@@ -6,6 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { useFileCollection } from "../useFileCollection";
 import {
     createAppletUserStorageTarget,
+    createAppletSharedStorageTarget,
     createWorkspacePrivateStorageTarget,
 } from "../../../../../src/utils/storageTargets";
 import { listUserFolder } from "../../../../../src/utils/fileUploadUtils";
@@ -23,6 +24,31 @@ describe("useFileCollection", () => {
     afterEach(() => {
         jest.runOnlyPendingTimers();
         jest.useRealTimers();
+    });
+
+    it("loads shared files without treating the storage context as a user", async () => {
+        const storageTarget = createAppletSharedStorageTarget(
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        listUserFolder.mockResolvedValue({
+            files: [
+                {
+                    filename: "reference.md",
+                    blobPath: "applet-shared/reference.md",
+                },
+            ],
+        });
+        const { result } = renderHook(() =>
+            useFileCollection({ contextId: "alice", storageTarget }),
+        );
+        await act(async () => {
+            jest.advanceTimersByTime(300);
+        });
+        await waitFor(() => expect(result.current.files).toHaveLength(1));
+        expect(listUserFolder).toHaveBeenCalledWith(
+            "alice",
+            expect.objectContaining({ storageTarget }),
+        );
     });
 
     it("merges primary and fallback storage targets for listing", async () => {

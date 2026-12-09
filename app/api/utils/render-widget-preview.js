@@ -30,9 +30,11 @@ async function tailwindSource() {
     return tailwind;
 }
 
+const WIDGET_PREVIEW_WIDTHS = [280, 360, 560];
+
 export const WIDGET_PREVIEW_VARIANTS = ["en", "ar"].flatMap((language) =>
     ["light", "dark"].flatMap((theme) =>
-        [360, 560].map((width) => ({
+        WIDGET_PREVIEW_WIDTHS.map((width) => ({
             language,
             direction: language === "ar" ? "rtl" : "ltr",
             theme,
@@ -151,8 +153,13 @@ export async function renderWidgetPreview(html) {
                     animations: "disabled",
                     timeout: 5000,
                 });
-                const x = (index % 2) * 360,
-                    y = Math.floor(index / 2) * 350;
+                const column = index % WIDGET_PREVIEW_WIDTHS.length;
+                const x = WIDGET_PREVIEW_WIDTHS.slice(0, column).reduce(
+                    (sum, width) => sum + width,
+                    0,
+                );
+                const y =
+                    Math.floor(index / WIDGET_PREVIEW_WIDTHS.length) * 350;
                 const header = Buffer.from(
                     `<svg width="${variant.width}" height="30"><rect width="${variant.width}" height="30" fill="#e5e7eb"/><text x="12" y="21" font-family="sans-serif" font-size="16" fill="#111827">${label}</text></svg>`,
                 );
@@ -166,8 +173,15 @@ export async function renderWidgetPreview(html) {
         }
         const contact = await sharp({
             create: {
-                width: 920,
-                height: 1400,
+                width: WIDGET_PREVIEW_WIDTHS.reduce(
+                    (sum, width) => sum + width,
+                    0,
+                ),
+                height:
+                    Math.ceil(
+                        WIDGET_PREVIEW_VARIANTS.length /
+                            WIDGET_PREVIEW_WIDTHS.length,
+                    ) * 350,
                 channels: 3,
                 background: "#cbd5e1",
             },

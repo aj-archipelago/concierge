@@ -1,47 +1,31 @@
-/**
- * API/storage values for reasoning effort (aligned with Cortex entity options).
- * @type {Readonly<["none", "low", "medium", "high"]>}
- */
-export const REASONING_EFFORT_LEVELS = Object.freeze([
-    "none",
-    "low",
-    "medium",
-    "high",
-]);
+import {
+    LEGACY_REASONING_EFFORTS,
+    getReasoningEffortLevels,
+    isReasoningEffortName,
+    resolveReasoningEffort,
+} from "./modelReasoningEffort.js";
 
-/**
- * i18n key for the display label of a reasoning effort level (not the API value).
- * @param {string} level
- * @returns {string}
- */
+// Compatibility for older metadata servers. This is not an allowed-value list.
+export const REASONING_EFFORT_LEVELS = LEGACY_REASONING_EFFORTS;
+
 export function reasoningEffortLevelLabelKey(level) {
     return `reasoning_effort_level_${level}`;
 }
 
-export function getReasoningEffortLevelsForModel(model) {
-    const configuredLevels = model?.supportedReasoningEfforts;
-
-    if (!Array.isArray(configuredLevels) || configuredLevels.length === 0) {
-        return REASONING_EFFORT_LEVELS;
-    }
-
-    const configuredLevelSet = new Set(configuredLevels);
-    const supportedLevels = REASONING_EFFORT_LEVELS.filter((level) =>
-        configuredLevelSet.has(level),
-    );
-
-    return supportedLevels.length > 0
-        ? supportedLevels
-        : REASONING_EFFORT_LEVELS;
-}
+export const getReasoningEffortLevelsForModel = getReasoningEffortLevels;
 
 export function normalizeReasoningEffortForModel(
     model,
     reasoningEffort,
-    fallback = "low",
+    fallback = model?.defaultReasoningEffort || "low",
 ) {
-    const levels = getReasoningEffortLevelsForModel(model);
     const candidate = reasoningEffort || fallback;
-
-    return levels.includes(candidate) ? candidate : levels[0];
+    // Preserve saved values while the model catalog is still loading.
+    if (!model && isReasoningEffortName(candidate)) return candidate;
+    return (
+        resolveReasoningEffort(model, candidate) ||
+        resolveReasoningEffort(model, fallback) ||
+        getReasoningEffortLevels(model)[0] ||
+        null
+    );
 }

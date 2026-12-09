@@ -387,14 +387,8 @@ export function buildMediaHelperListParams({
     chatId = null,
 } = {}) {
     if (storageTarget) {
-        const resolved = resolveStorageTarget({ storageTarget });
-        return cleanObject({
-            userId: resolved.userContextId || resolved.contextId,
-            fileScope: resolved.fileScope,
-            workspaceId: resolved.workspaceId,
-            appletId: resolved.appletId,
-            chatId: resolved.chatId,
-        });
+        // Shared storage has its own context; userId always identifies a person.
+        return buildMediaHelperFileParams({ storageTarget });
     }
 
     return cleanObject({
@@ -423,7 +417,8 @@ export function getFileDeletionRouting(file, defaults = {}) {
         STORAGE_TARGET_KINDS.APPLET_PUBLISHED,
     ].includes(target.kind);
     if (file.blobPath && userContainer) {
-        const parts = file.blobPath.split("/");
+        const normalizedPath = String(file.blobPath).replace(/^\/+/, "");
+        const parts = normalizedPath.split("/");
         const [root, id] = parts;
         const scopes = {
             global: "global",
@@ -448,7 +443,7 @@ export function getFileDeletionRouting(file, defaults = {}) {
                 workspaceId: id,
             });
         }
-        if (Object.hasOwn(scopes, root)) {
+        if (parts.length > 1 && Object.hasOwn(scopes, root)) {
             return buildMediaHelperFileParams({
                 contextId: target.userContextId || target.contextId,
                 fileScope: scopes[root],

@@ -9,7 +9,11 @@ import { createBackgroundTask, getBackgroundTaskId } from "./tasks.js";
 import { GET as readTask } from "../tasks/[id]/route.js";
 import { checkMediaFile } from "./media-service-utils.js";
 import { validatePublicMediaUrl } from "./publicMediaUrlValidation.js";
-import { resolveStorageTarget } from "../../../src/utils/storageTargets.js";
+import {
+    createChatStorageTarget,
+    createMediaStorageTarget,
+    resolveStorageTarget,
+} from "../../../src/utils/storageTargets.js";
 import {
     describeMediaModel,
     isSelectableMediaModel,
@@ -69,7 +73,12 @@ async function publicUrl(url) {
     return url;
 }
 
-async function resolveReference(reference, user, model) {
+async function resolveReference(reference, user, model, chatId, index) {
+    const unavailable = () =>
+        Object.assign(
+            new Error(`Reference ${index + 1} is unavailable in your files`),
+            { status: 404 },
+        );
     if (
         !reference ||
         typeof reference !== "object" ||
@@ -94,29 +103,34 @@ async function resolveReference(reference, user, model) {
                   user: user._id,
                   status: "completed",
               }).lean();
-        if (!stored)
-            throw Object.assign(new Error("Reference not found"), {
-                status: 404,
-            });
+        if (!stored) throw unavailable();
         const type = stored.type || stored.mimeType?.split("/")[0];
         if (type && type !== reference.type)
             throw mediaInputError("Reference type does not match the file");
     }
-    const blobPath =
-        stored?.blobPath || text(reference.blobPath, "blobPath", 2048);
-    const fileHash = stored?.hash || text(reference.hash, "hash", 256);
+    const blobPath = stored
+        ? stored.blobPath
+        : text(reference.blobPath, "blobPath", 2048);
+    const fileHash = stored ? stored.hash : text(reference.hash, "hash", 256);
     if (blobPath || fileHash) {
-        // Only the executing user's storage is authorized, never a model-supplied context.
+        let target = { contextId: user.contextId };
+        if (blobPath?.startsWith("chats/")) {
+            if (!chatId || !blobPath.startsWith(`chats/${chatId}/`))
+                throw unavailable();
+            target = createChatStorageTarget(user.contextId, chatId);
+        } else if (
+            blobPath?.startsWith("media/") ||
+            (!blobPath && stored && reference.mediaId && !reference.fileId)
+        ) {
+            target = createMediaStorageTarget(user.contextId);
+        }
         const resolved = await checkMediaFile({
             blobPath,
             hash: fileHash,
-            storageTarget: resolveStorageTarget({ contextId: user.contextId }),
+            storageTarget: resolveStorageTarget(target),
+            fallbackToHash: false,
         });
-        if (!resolved?.url)
-            throw Object.assign(
-                new Error("Reference is unavailable in your files"),
-                { status: 404 },
-            );
+        if (!resolved?.url) throw unavailable();
         return {
             type: reference.type,
             role,
@@ -126,12 +140,21 @@ async function resolveReference(reference, user, model) {
                     : resolved.url,
             blobPath: resolved.blobPath || blobPath,
             hash: resolved.hash || fileHash,
+            sizeBytes: stored?.sizeBytes ?? stored?.size ?? reference.sizeBytes,
+            frameRate: stored?.frameRate ?? reference.frameRate,
+            duration: stored?.duration ?? reference.duration,
+            mimeType:
+                stored?.mimeType || stored?.contentType || reference.mimeType,
         };
     }
     return {
         type: reference.type,
         role,
-        url: await publicUrl(stored?.url || reference.url),
+        url: await publicUrl(stored ? stored.url : reference.url),
+        sizeBytes: stored?.sizeBytes ?? stored?.size ?? reference.sizeBytes,
+        frameRate: stored?.frameRate ?? reference.frameRate,
+        duration: stored?.duration ?? reference.duration,
+        mimeType: stored?.mimeType || stored?.contentType || reference.mimeType,
     };
 }
 
@@ -282,6 +305,10 @@ async function status(user, taskId) {
         ...(current.error && { error: current.error }),
         ...(item?._id && { mediaId: String(item._id) }),
         mediaUrl: "/media",
+        ...(current.status === "completed" && {
+            verification:
+                "Report saved outputs from this task. Verify a requested visual change against the input and check the destination before claiming placement. This receipt contains no billing amount.",
+        }),
         ...(current.status === "completed" &&
             Object.keys(details).length && { details }),
         ...(current.status === "completed" &&
@@ -372,7 +399,7 @@ export async function executeMediaTool({
             })),
             total: filtered.length,
             nextOffset: offset + 8 < filtered.length ? offset + 8 : null,
-            next: "Use describe with an exact model ID for settings and reference requirements.",
+            next: "Use describe with an exact model ID for settings, reference requirements and pricing information. For a price-first request, describe the model before generating.",
         };
     }
     const model = models.find((item) => item.modelId === args.model);
@@ -381,6 +408,8 @@ export async function executeMediaTool({
     if (args.operation === "describe")
         return {
             ...describeMediaModel(model, args.settings || {}),
+            pricingNote:
+                "This tool has no per-generation quote or billing receipt. If the user asks about cost, say it is unavailable. If they asked for a price first, wait for their decision before generating.",
             usage: "generate: model, prompt (unless input mode permits omission), settings (flat object using control keys), references [{type, fileId OR mediaId OR blobPath/hash OR public url, role?}], outputFolder?, requestKey. Use a new requestKey for a new generation and reuse it only for retries. Video frame roles take extracted image frames; full videos go in video references. Returns a background taskId; use status for progress and saved outputs.",
         };
     const requestKey = text(args.requestKey, "requestKey", 120).trim();
@@ -445,7 +474,9 @@ export async function executeMediaTool({
                 );
             validateReferences(model, settings, references, prompt);
             const resolved = await Promise.all(
-                references.map((ref) => resolveReference(ref, user, model)),
+                references.map((ref, index) =>
+                    resolveReference(ref, user, model, binding?.chatId, index),
+                ),
             );
             for (const key of [
                 "sourceUrl",
@@ -479,6 +510,10 @@ export async function executeMediaTool({
                             ["role", "Role"],
                             ["blobPath", "BlobPath"],
                             ["hash", "Hash"],
+                            ["duration", "Duration"],
+                            ["sizeBytes", "SizeBytes"],
+                            ["frameRate", "FrameRate"],
+                            ["mimeType", "MimeType"],
                         ])
                             if (ref[key])
                                 metadata[`${prefix}${field}${suffix}`] =

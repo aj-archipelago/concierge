@@ -6,12 +6,36 @@ import {
     agentCapabilityKey,
     withAssistantDispatchLock,
 } from "../agent-tool-capabilities.mjs";
+import { getPreferredLanguage } from "../user-language.mjs";
 import { getAgentToolUser, withAgentToolUser } from "../agent-tool-context.mjs";
 jest.mock("../redis.mjs", () => ({
     getRedisConnection: () => {
         throw new Error("Unexpected real Redis");
     },
 }));
+jest.mock("../user-language.mjs", () => ({ getPreferredLanguage: jest.fn() }));
+
+it("uses account Arabic for background teams and respects the foreground language", async () => {
+    const redis = fakeRedis();
+    const user = { _id: "owner", contextId: "ctx" };
+    getPreferredLanguage.mockResolvedValueOnce("ar");
+    const background = await issueAgentToolsToken(user, "editor", redis, {
+        taskId: "team",
+    });
+    expect((await readAgentToolsToken(background, redis)).locale).toBe("ar");
+    for (const [locale, expected] of [
+        ["ar-QA", "ar"],
+        ["en", undefined],
+    ]) {
+        const token = await issueAgentToolsToken(user, "editor", redis, {
+            chatId: "chat",
+            locale,
+        });
+        expect((await readAgentToolsToken(token, redis)).locale).toBe(expected);
+    }
+    expect(getPreferredLanguage).toHaveBeenCalledTimes(1);
+});
+
 function fakeRedis() {
     const values = new Map();
     return {
@@ -42,12 +66,18 @@ it("binds continuation turns and generates separate chat-turn anchors server-sid
     });
     const chatToken = await issueAgentToolsToken(user, "editor", redis, {
         chatId: "chat",
+        locale: "ar",
     });
     const nextToken = await issueAgentToolsToken(user, "editor", redis, {
         chatId: "chat",
     });
     const first = await readAgentToolsToken(chatToken, redis);
-    expect(first).toMatchObject({ chatId: "chat", anchor: true, turn: 0 });
+    expect(first).toMatchObject({
+        chatId: "chat",
+        anchor: true,
+        turn: 0,
+        locale: "ar",
+    });
     expect(first.taskId).not.toBe(
         (await readAgentToolsToken(nextToken, redis)).taskId,
     );
@@ -200,4 +230,22 @@ it("queues concurrent team writes behind the current lease without repeating the
     expect(await second).toBe("saved");
     expect(order).toEqual(["first", "first-finished", "second"]);
     expect(redis.values.size).toBe(0);
+});
+
+it("binds the applet read scope to the executing user and the full token", async () => {
+    const redis = fakeRedis();
+    const token = await issueAgentToolsToken(
+        { _id: "viewer", contextId: "viewer-context" },
+        "viewer-agent",
+        redis,
+        { skillsOnly: true },
+    );
+    expect(token).toMatch(/^skills\./);
+    expect(await readAgentToolsToken(token, redis)).toMatchObject({
+        userId: "viewer",
+        contextId: "viewer-context",
+        entityId: "viewer-agent",
+        skillsOnly: true,
+    });
+    expect(await readAgentToolsToken(token.slice(7), redis)).toBeFalsy();
 });

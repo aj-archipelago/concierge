@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { getClient } from "../../utils/cortex-client.js";
 import { getCurrentUser } from "../../utils/auth.js";
 import { buildWorkspacePromptVariables } from "../../utils/llm-file-utils.js";
-import config from "../../../../app.config/config/index.js";
+import config from "../../../../config";
 import { executeRunWorkspacePrompt } from "../../utils/run-workspace-prompt.js";
 import { validateAppletAccess } from "../access.js";
 import {
     fetchAppletModelMetadata,
     findAllowedModel,
     isValidReasoningEffort,
+    resolveAppletReasoningEffort,
 } from "../model-utils.js";
 import { APPLET_SDK_LIMITS, withAppletSdkGuard } from "../sdk-guard.js";
 import { parseToolMetadata } from "../../utils/tool-metadata.js";
@@ -64,7 +65,7 @@ export async function POST(request) {
         ) {
             return NextResponse.json(
                 {
-                    error: "Invalid reasoningEffort. Must be one of: none, low, medium, high",
+                    error: "Invalid reasoningEffort. Use a model level or compatible alias from models.list().",
                 },
                 { status: 400 },
             );
@@ -99,10 +100,13 @@ export async function POST(request) {
                     );
                 }
 
-                if (
-                    reasoningEffort &&
-                    !allowedModel.reasoningEfforts.includes(reasoningEffort)
-                ) {
+                const resolvedEffort = reasoningEffort
+                    ? resolveAppletReasoningEffort(
+                          allowedModel,
+                          reasoningEffort,
+                      )
+                    : null;
+                if (reasoningEffort && !resolvedEffort) {
                     return NextResponse.json(
                         {
                             error: `reasoningEffort is not supported by ${requestedModel}`,
@@ -124,9 +128,9 @@ export async function POST(request) {
                 });
 
                 variables.model =
-                    requestedModel || config.cortex.defaultChatModel;
+                    allowedModel.id || config.cortex.defaultChatModel;
                 if (reasoningEffort) {
-                    variables.reasoningEffort = reasoningEffort;
+                    variables.reasoningEffort = resolvedEffort;
                 }
 
                 const { response } = await executeRunWorkspacePrompt({

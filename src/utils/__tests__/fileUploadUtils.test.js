@@ -5,6 +5,8 @@
 import { listUserFolder, uploadFileToMediaHelper } from "../fileUploadUtils";
 import {
     createAppletUserStorageTarget,
+    createAppletSharedStorageTarget,
+    createWorkspaceSharedStorageTarget,
     createWorkspacePrivateStorageTarget,
 } from "../storageTargets";
 
@@ -18,6 +20,26 @@ describe("listUserFolder", () => {
             json: async () => ({ files: [], count: 0 }),
         });
     });
+
+    it.each([
+        [
+            createAppletSharedStorageTarget("aaaaaaaaaaaaaaaaaaaaaaaa"),
+            "applet-shared:aaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+        [createWorkspaceSharedStorageTarget("workspace-123"), "workspace-123"],
+    ])(
+        "keeps shared context separate from the user identity: %j",
+        async (storageTarget, contextId) => {
+            await listUserFolder("user-ctx-1", {
+                storageTarget,
+                serverUrl: "http://localhost:3000/media-helper",
+            });
+            const url = new URL(global.fetch.mock.calls[0][0]);
+            expect(url.searchParams.get("userId")).toBeNull();
+            expect(url.searchParams.get("contextId")).toBe(contextId);
+            expect(url.searchParams.get("listFolder")).toBe("true");
+        },
+    );
 
     it("serializes appletId for applet-user storage targets", async () => {
         await listUserFolder("user-ctx-1", {

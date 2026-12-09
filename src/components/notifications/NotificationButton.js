@@ -1,4 +1,8 @@
 "use client";
+import {
+    getMediaAvailabilityErrorMessage,
+    isMediaModelTemporarilyUnavailable,
+} from "../../utils/mediaAvailability";
 
 import CountBadge from "../common/CountBadge";
 import TeamNotificationItem from "./TeamNotificationItem";
@@ -191,7 +195,10 @@ const NotificationItem = ({
                   },
               )
             : null;
-    const statusText = accessErrorMessage || notification.statusText;
+    const statusText =
+        getMediaAvailabilityErrorMessage(notification, t) ||
+        accessErrorMessage ||
+        notification.statusText;
     const isClickable = Boolean(getNotificationNavigationPath(notification));
     const isUnreadNotification =
         notification.inboxKind === "notification" && !notification.read;
@@ -443,7 +450,13 @@ const NotificationItem = ({
                         (notification.status === "failed" ||
                             notification.status === "cancelled" ||
                             notification.status === "abandoned") &&
-                        isRetryable && (
+                        isRetryable &&
+                        !(
+                            notification.type === "media-generation" &&
+                            isMediaModelTemporarilyUnavailable(
+                                notification.metadata?.model,
+                            )
+                        ) && (
                             <button
                                 onClick={() => handleRetry(notification._id)}
                                 className="min-h-10 min-w-10 p-1 hover:bg-gray-100 dark:hover:bg-gray-600 rounded flex items-center justify-center"

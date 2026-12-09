@@ -1,3 +1,7 @@
+import {
+    requireConnectorEnabled,
+    connectorForMcpServer,
+} from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import {
@@ -27,6 +31,7 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        await requireConnectorEnabled("custom");
 
         const { code, state } = await request.json();
         if (!code || !isCustomMcpOAuthState(state)) {
@@ -64,6 +69,11 @@ export async function POST(request) {
             );
         }
 
+        await requireConnectorEnabled(
+            connectorForMcpServer(pending.serverId, {
+                url: pending.resourceUrl,
+            }),
+        );
         const tokenData = await exchangeMcpOAuthCode({ pending, code });
         const accessToken = tokenData.access_token;
         if (!accessToken) {
@@ -91,6 +101,10 @@ export async function POST(request) {
             mcpClientId: pending.clientId,
             oauthIssuer: pending.issuer,
             oauthScope: tokenData.scope,
+            oauthTokenEndpoint: pending.tokenEndpoint,
+            ...(pending.registeredResourceUrl
+                ? { registeredResourceUrl: pending.registeredResourceUrl }
+                : {}),
         };
 
         mcpServers[pending.serverId] = nextConfig;

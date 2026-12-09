@@ -1,3 +1,4 @@
+import { requireConnectorEnabled } from "../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../utils/auth";
 
@@ -132,6 +133,14 @@ export async function POST(request) {
         return NextResponse.json({ error: "Missing 'text'" }, { status: 400 });
     }
 
+    try {
+        await requireConnectorEnabled("slack");
+    } catch (error) {
+        return NextResponse.json(
+            { error: error.code || "connector_settings_unavailable" },
+            { status: error.status || 503 },
+        );
+    }
     const botToken = user?.mcpServers?.slack?.botToken;
     if (!botToken) {
         return NextResponse.json(

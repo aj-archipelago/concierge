@@ -1,3 +1,4 @@
+import { getPreferredLanguage } from "./user-language.mjs";
 import { randomBytes, createHash } from "node:crypto";
 import { getRedisConnection } from "./redis.mjs";
 
@@ -8,13 +9,23 @@ export const agentCapabilityKey = (token) =>
 export async function issueAgentToolsToken(user, entityId, redis, source = {}) {
     if (!user?._id || !user.contextId || !entityId) return null;
     redis ||= getRedisConnection();
-    const token = randomBytes(32).toString("base64url");
+    const locale =
+        source.locale ||
+        ((source.chatId || source.taskId) &&
+            (await getPreferredLanguage(user._id)));
+    const secret = randomBytes(32).toString("base64url");
+    const token = source.skillsOnly ? `skills.${secret}` : secret;
     await redis.set(
         agentCapabilityKey(token),
         JSON.stringify({
             userId: String(user._id),
             contextId: user.contextId,
+            ...(source.sourceMessage
+                ? { sourceMessage: String(source.sourceMessage) }
+                : {}),
             entityId,
+            ...(source.skillsOnly ? { skillsOnly: true } : {}),
+            ...(/^ar(?:-|$)/i.test(locale || "") ? { locale: "ar" } : {}),
             ...(source.taskId
                 ? { taskId: String(source.taskId), turn: source.turn || 0 }
                 : {}),
@@ -38,7 +49,8 @@ export async function issueAgentToolsToken(user, entityId, redis, source = {}) {
 }
 
 export async function readAgentToolsToken(token, redis) {
-    if (typeof token !== "string" || !/^[\w-]{43}$/.test(token)) return null;
+    if (typeof token !== "string" || !/^(?:skills\.)?[\w-]{43}$/.test(token))
+        return null;
     redis ||= getRedisConnection();
     const value = await redis.get(agentCapabilityKey(token));
     return value ? JSON.parse(value) : null;

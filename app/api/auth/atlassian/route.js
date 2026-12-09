@@ -1,3 +1,4 @@
+import { requireConnectorEnabled } from "../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../utils/auth";
 import crypto from "crypto";
@@ -23,7 +24,10 @@ export async function GET(request) {
             );
         }
 
-        const clientId = process.env.NEXT_PUBLIC_ATLASSIAN_CLIENT_ID;
+        // Reuse existing concierge Jira OAuth client id setup
+        const {
+            values: { clientId },
+        } = await requireConnectorEnabled("atlassian");
         if (!clientId) {
             console.error("NEXT_PUBLIC_ATLASSIAN_CLIENT_ID is not configured");
             return NextResponse.redirect(

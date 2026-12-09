@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import { getUsageDatabase } from "../database";
-import { hasValidRequestOrigin } from "./requestOrigin";
+import { hasValidRequestOrigin } from "../../../utils/requestOrigin";
 import {
     getDefaultWeeklyUsd,
     describeBudget,

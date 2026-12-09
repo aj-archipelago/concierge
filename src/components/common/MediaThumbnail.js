@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, Loader2, Music, Play } from "lucide-react";
 import { getFileIcon } from "@/src/utils/mediaUtils";
@@ -13,7 +13,7 @@ import {
     getYoutubeThumbnailUrl,
     isYoutubeUrl,
 } from "@/src/utils/urlUtils";
-import { getDownloadUrl } from "@/src/utils/fileDownloadUtils";
+import { useCachedThumbnail } from "@/src/utils/thumbnailCache";
 
 /**
  * Shared media thumbnail. Used wherever the app shows a small preview of a
@@ -58,9 +58,40 @@ export default function MediaThumbnail({
             ? mediaError
             : mediaError?.message || mediaError?.error || "";
 
-    const displayThumbnailSrc = thumbnailSrc
-        ? getDownloadUrl(thumbnailSrc)
-        : null;
+    // Lazily activate thumbnail fetching only once a tile is near the viewport
+    // so opening "All Files" with hundreds of images never bursts the server.
+    const containerRef = useRef(null);
+    const [isNearViewport, setIsNearViewport] = useState(
+        () =>
+            typeof window === "undefined" ||
+            typeof IntersectionObserver === "undefined",
+    );
+
+    useEffect(() => {
+        if (isNearViewport) return;
+        const node = containerRef.current;
+        if (!node || typeof IntersectionObserver === "undefined") {
+            setIsNearViewport(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setIsNearViewport(true);
+                    observer.disconnect();
+                }
+            },
+            { rootMargin: "250px" },
+        );
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [isNearViewport]);
+
+    const thumbWidth = compact ? 160 : 320;
+    const displayThumbnailSrc = useCachedThumbnail(
+        isNearViewport && thumbnailSrc ? thumbnailSrc : null,
+        { width: thumbWidth },
+    );
     const isYouTube = src ? isYoutubeUrl(src) : false;
     const youtubeVideoId = isYouTube && src ? extractYoutubeVideoId(src) : null;
     const youtubeThumbnail = youtubeVideoId
@@ -73,11 +104,26 @@ export default function MediaThumbnail({
         mediaType === "audio" ||
         fileType.isAudio ||
         String(mimeType || "").startsWith("audio/");
+    const isImageMedia =
+        !isVideoMedia &&
+        !isAudioMedia &&
+        (mediaType === "image" ||
+            fileType.isImage ||
+            String(mimeType || "").startsWith("image/"));
 
+    const displayImageThumbSrc = useCachedThumbnail(
+        isNearViewport && !displayThumbnailSrc && isImageMedia && src
+            ? src
+            : null,
+        { width: thumbWidth },
+    );
+    const resolvedImageSrc = displayThumbnailSrc || displayImageThumbSrc;
+
+    const effectiveYoutubeThumb = isYouTube ? youtubeThumbnail : null;
     const [mediaLoaded, setMediaLoaded] = useState(false);
     useEffect(() => {
         setMediaLoaded(false);
-    }, [src, displayThumbnailSrc]);
+    }, [resolvedImageSrc, effectiveYoutubeThumb]);
 
     const fitClass =
         objectFit === "contain" ? "object-contain" : "object-cover";
@@ -140,11 +186,11 @@ export default function MediaThumbnail({
                 )}
             </div>
         );
-    } else if (displayThumbnailSrc) {
+    } else if (resolvedImageSrc) {
         body = (
             <img
-                src={displayThumbnailSrc}
-                alt={filename || t("Video thumbnail")}
+                src={resolvedImageSrc}
+                alt={filename || t("Image")}
                 className={`w-full h-full ${fitClass}`}
                 loading="lazy"
                 decoding="async"
@@ -204,8 +250,8 @@ export default function MediaThumbnail({
         !isFailedMedia &&
         !isProcessingMedia &&
         !isAudioMedia &&
-        ((Boolean(displayThumbnailSrc) && !mediaLoaded) ||
-            fileType.isImage ||
+        ((Boolean(resolvedImageSrc) && !mediaLoaded) ||
+            isImageMedia ||
             isYouTube);
     const showPlay =
         !isFailedMedia &&
@@ -215,6 +261,7 @@ export default function MediaThumbnail({
 
     return (
         <div
+            ref={containerRef}
             className={`relative overflow-hidden flex items-center justify-center ${className}`}
         >
             {body}

@@ -10,6 +10,7 @@ export const HeaderAction = forwardRef(function HeaderAction(
     {
         icon: Icon,
         iconClassName,
+        showLabel = false,
         label,
         variant = "outline",
         className,
@@ -28,7 +29,11 @@ export const HeaderAction = forwardRef(function HeaderAction(
                 />
             )}
             {label && (
-                <span className={Icon ? "hidden sm:inline" : undefined}>
+                <span
+                    className={
+                        Icon && !showLabel ? "hidden sm:inline" : undefined
+                    }
+                >
                     {label}
                 </span>
             )}
@@ -45,7 +50,7 @@ export const HeaderAction = forwardRef(function HeaderAction(
             aria-label={label}
             className={cn(
                 "h-10 min-h-10 shrink-0 gap-2 rounded-lg px-3 text-sm font-medium shadow-none",
-                Icon && "w-10 px-0 sm:w-auto sm:px-3",
+                Icon && !showLabel && "w-10 px-0 sm:w-auto sm:px-3",
                 className,
             )}
             {...props}

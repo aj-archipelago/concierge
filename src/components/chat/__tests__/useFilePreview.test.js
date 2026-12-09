@@ -19,7 +19,7 @@ describe("useFilePreview", () => {
             // xlsx converted to csv - URL has .csv, filename has .xlsx
             const { result } = renderHook(() =>
                 useFilePreview(
-                    "https://storage.blob.core.windows.net/files/converted.csv",
+                    "https://examplefiles.blob.core.windows.net/files/converted.csv",
                     "original-file.xlsx",
                 ),
             );
@@ -31,7 +31,7 @@ describe("useFilePreview", () => {
         test("should handle URLs with query strings", () => {
             const { result } = renderHook(() =>
                 useFilePreview(
-                    "https://storage.blob.core.windows.net/files/doc.csv?sv=2025&sig=abc",
+                    "https://examplefiles.blob.core.windows.net/files/doc.csv?sv=2025&sig=abc",
                     "report.xlsx",
                 ),
             );
@@ -42,7 +42,7 @@ describe("useFilePreview", () => {
         test("should ignore original mime type when a converted URL provides a better extension", () => {
             const { result } = renderHook(() =>
                 useFilePreview(
-                    "https://storage.blob.core.windows.net/files/doc.csv?sv=2025&sig=abc",
+                    "https://examplefiles.blob.core.windows.net/files/doc.csv?sv=2025&sig=abc",
                     "report.xlsx",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 ),
@@ -205,6 +205,24 @@ describe("useFilePreview", () => {
             );
 
             expect(result.current.isPreviewable).toBe(false);
+        });
+
+        test("unwraps /api/image-proxy URLs when display filename has no extension", () => {
+            const proxied =
+                "/api/image-proxy?url=" +
+                encodeURIComponent(
+                    "https://examplefiles.blob.core.windows.net/cortexfiles/users/u1/collab.png?sig=abc",
+                );
+            const { result } = renderHook(() =>
+                useFilePreview(
+                    proxied,
+                    "these two guys collaborating in a ultra modern computer 66e2b5fae392",
+                ),
+            );
+
+            expect(result.current.extension).toBe(".png");
+            expect(result.current.isImage).toBe(true);
+            expect(result.current.isPreviewable).toBe(true);
         });
     });
 });

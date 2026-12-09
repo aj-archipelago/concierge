@@ -1,3 +1,5 @@
+import { GENERATED_HTML_BASE_CSS } from "./generatedHtmlTheme.js";
+
 /**
  * Extracts head and body content from HTML, handling both complete and incomplete HTML
  * Uses DOM parsing for robustness with malformed or streaming content
@@ -181,6 +183,37 @@ function escapeHtmlAttribute(value) {
         .replace(/"/g, "&quot;");
 }
 
+// Keep document-level styling when embedding a full document. Previously only
+// head/body innerHTML survived, so body classes and root palette variables vanished.
+function presentationAttributes(content, tag, excluded = []) {
+    const source = String(content || "");
+    if (!/^\s*(?:<!doctype|<html|<head|<body)\b/i.test(source)) return "";
+    const allowed = (name) =>
+        !excluded.includes(name.toLowerCase()) &&
+        /^(?:class|id|style|lang|dir|data-[\w-]+|aria-[\w-]+)$/i.test(name);
+    if (typeof DOMParser !== "undefined") {
+        const element = new DOMParser()
+            .parseFromString(source, "text/html")
+            .querySelector(tag);
+        return Array.from(element?.attributes || [])
+            .filter(({ name }) => allowed(name))
+            .map(
+                ({ name, value }) => ` ${name}="${escapeHtmlAttribute(value)}"`,
+            )
+            .join("");
+    }
+    // The interactive canvas runs in a browser. Server-side widget previews use
+    // widgetPreviewDocument's HTML parser instead of this browser-only helper.
+    return "";
+}
+
+export function getHtmlPresentationKey(content) {
+    return JSON.stringify([
+        presentationAttributes(content, "html", ["data-theme", "lang", "dir"]),
+        presentationAttributes(content, "body"),
+    ]);
+}
+
 /** Supported applet UI languages. */
 export const SUPPORTED_APPLET_LANGUAGES = new Set(["en", "ar"]);
 
@@ -284,6 +317,12 @@ export function generateFilteredSandboxHtml(content, theme, options = {}) {
 
     // Extract head and body content from the user's HTML
     const { headContent, bodyContent } = extractHtmlStructure(content);
+    const htmlAttributes = presentationAttributes(content, "html", [
+        "data-theme",
+        "lang",
+        "dir",
+    ]);
+    const bodyAttributes = presentationAttributes(content, "body");
     const baseHref = options.baseHref
         ? `<base href="${escapeHtmlAttribute(options.baseHref)}">`
         : "";
@@ -336,63 +375,39 @@ export function generateFilteredSandboxHtml(content, theme, options = {}) {
     // Generate the full HTML document with user's head content merged in
     const fullHtml = `
         <!DOCTYPE html>
-        <html data-theme="${theme}" lang="${locale.language}" dir="${locale.direction}">
+        <html data-theme="${theme}" lang="${locale.language}" dir="${locale.direction}"${htmlAttributes}>
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 ${baseHref}
+                <style data-concierge-base>${GENERATED_HTML_BASE_CSS}</style>
                 ${TAILWIND_ERROR_RECOVERY}
                 ${TAILWIND_SCRIPT}
                 ${APPLET_SDK_SCRIPT}
                 <style>
-                    html, body {
+                    @layer concierge-base {
+                    :where(html, body) {
                         margin: 0;
                         padding: 0;
-                        width: 100%;
                     }
-                    html {
+                    :where(html) {
                         height: auto;
                     }
-                    body { 
-                        font-family: system-ui, -apple-system, sans-serif;
+                    :where(body) {
                         min-height: auto;
                         height: auto;
-                        background-color: #ffffff;
                     }
-                    html[dir="rtl"] body {
+                    :where(html[dir="rtl"] body) {
                         direction: rtl;
                     }
-                    html[dir="ltr"] body {
+                    :where(html[dir="ltr"] body) {
                         direction: ltr;
                     }
-                    html[data-theme="dark"] body {
-                        background-color: #1f2937; /* gray-800 - matches layout content container */
-                    }
-                    /* Ensure images don't overflow */
-                    img { max-width: 100%; height: auto; }
-                    
-                    /* Theme-aware styles for applets */
-                    html[data-theme="dark"] {
-                        color-scheme: dark;
-                    }
-                    html[data-theme="light"] {
-                        color-scheme: light;
                     }
                     
                     /* CSS custom property for applets to use */
                     :root {
                         --prefers-color-scheme: ${theme};
-                    }
-                    
-                    /* Override prefers-color-scheme media queries based on theme */
-                    html[data-theme="dark"] {
-                        /* Force dark mode regardless of system preference */
-                        color-scheme: dark;
-                    }
-                    
-                    html[data-theme="light"] {
-                        /* Force light mode regardless of system preference */
-                        color-scheme: light;
                     }
                     
                     /* Hide pre elements with llm-output class - they're replaced by React portals */
@@ -634,7 +649,7 @@ export function generateFilteredSandboxHtml(content, theme, options = {}) {
                     };
                 </script>
             </head>
-            <body>${bodyContent}</body>
+            <body${bodyAttributes}>${bodyContent}</body>
         </html>
     `;
 

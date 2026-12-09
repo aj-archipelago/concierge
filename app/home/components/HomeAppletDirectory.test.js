@@ -9,6 +9,7 @@ import HomeAppletDirectory, {
 import { arrayMove } from "@dnd-kit/sortable";
 
 const mockPush = jest.fn();
+const mockRefresh = jest.fn();
 const mockMutateDigest = jest.fn();
 
 const digestBlocks = [
@@ -52,6 +53,7 @@ const homeApplets = [
     {
         appletId: "applet-1",
         name: "First Home Applet",
+        canEdit: true,
         slug: "first-home-applet",
         listedInStore: true,
         category: "Utility",
@@ -75,6 +77,7 @@ jest.mock("next/navigation", () => ({
     __esModule: true,
     useRouter: () => ({
         push: mockPush,
+        refresh: mockRefresh,
     }),
 }));
 
@@ -126,7 +129,7 @@ jest.mock("react-toastify", () => ({
     },
 }));
 
-jest.mock("./HomeModifyAppletDialog", () => ({
+jest.mock("@/src/components/apps/AppletDiscussionRedirect", () => ({
     __esModule: true,
     default: function MockHomeModifyAppletDialog({ applet, onClose }) {
         const React = require("react");
@@ -328,11 +331,15 @@ async function chooseAppletPlacement(kind = "interactive") {
     );
 }
 
-function createGenerateAppletResponse(html = "<html><body>Hi</body></html>") {
+function createGenerateAppletResponse(
+    html = "<html><body>Hi</body></html>",
+    event = "complete",
+    extra = {},
+) {
     const chunk = new TextEncoder().encode(
         `data: ${JSON.stringify({
-            event: "complete",
-            data: { html },
+            event,
+            data: { html, ...extra },
         })}\n\n`,
     );
     // jsdom's Jest env has no ReadableStream; stub a minimal SSE body.
@@ -580,6 +587,178 @@ describe("HomeAppletDirectory", () => {
         });
     });
 
+    test.each(["data", "error"])(
+        "does not save or assign a home page from a %s event",
+        async (event) => {
+            const baseFetch = global.fetch;
+            global.fetch = jest.fn((url, options) =>
+                url === "/api/generate-applet"
+                    ? Promise.resolve(
+                          createGenerateAppletResponse(
+                              "<html>Incomplete</html>",
+                              event,
+                              {
+                                  chunk: "<html>Incomplete</html>",
+                                  code: "HOME_PAGE_NEEDS_INPUT",
+                                  error: "No live analytics source is available.",
+                                  alternatives: [
+                                      "Explore an uploaded audience CSV with filters, totals, and charts",
+                                  ],
+                              },
+                          ),
+                      )
+                    : baseFetch(url, options),
+            );
+            renderDirectory();
+            fireEvent.click(
+                await screen.findByRole("button", { name: "Custom home page" }),
+            );
+            fireEvent.change(
+                await screen.findByPlaceholderText(
+                    "e.g., A glowing starfield where planets open my favorite Concierge spaces",
+                ),
+                { target: { value: "Live analytics" } },
+            );
+            fireEvent.click(
+                screen.getByRole("button", { name: "Generate & Set as Home" }),
+            );
+            await screen.findByRole("alert");
+            expect(createdAppletPostCount).toBe(0);
+            expect(
+                global.fetch.mock.calls.some(
+                    ([url]) => url === "/api/users/me/home-applet",
+                ),
+            ).toBe(false);
+            if (event === "error") {
+                fireEvent.click(
+                    screen.getByRole("button", {
+                        name: "Explore an uploaded audience CSV with filters, totals, and charts",
+                    }),
+                );
+            }
+            expect(screen.getByRole("textbox")).toHaveValue(
+                event === "error"
+                    ? "Explore an uploaded audience CSV with filters, totals, and charts"
+                    : "Live analytics",
+            );
+            expect(createdAppletPostCount).toBe(0);
+        },
+    );
+
+    test("saves and assigns a home page only after reviewed completion", async () => {
+        const baseFetch = global.fetch;
+        global.fetch = jest.fn((url, options) =>
+            url === "/api/users/me/home-applet"
+                ? Promise.resolve({ ok: true })
+                : baseFetch(url, options),
+        );
+        renderDirectory();
+        fireEvent.click(
+            await screen.findByRole("button", { name: "Custom home page" }),
+        );
+        fireEvent.change(
+            await screen.findByPlaceholderText(
+                "e.g., A glowing starfield where planets open my favorite Concierge spaces",
+            ),
+            { target: { value: "CSV explorer" } },
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Generate & Set as Home" }),
+        );
+        await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+        const generation = global.fetch.mock.calls.find(
+            ([url]) => url === "/api/generate-applet",
+        );
+        expect(JSON.parse(generation[1].body).purpose).toBe("home-page");
+        expect(createdAppletPostCount).toBe(1);
+    });
+
+    test("switches custom home dialog into interactive live creation studio while generating and supports cancel", async () => {
+        const baseFetch = global.fetch;
+        let releaseRead;
+        global.fetch = jest.fn((url, options) => {
+            if (url === "/api/generate-applet") {
+                const enc = new TextEncoder();
+                const chunks = [
+                    enc.encode(
+                        `data: ${JSON.stringify({ event: "status", data: { stage: "generating", plan: "Starfield portal with clickable Concierge routes" } })}\n\n`,
+                    ),
+                    enc.encode(
+                        `data: ${JSON.stringify({ event: "data", data: { chunk: "<style>body{background:#000}</style><canvas id='stars'></canvas><script>ConciergeSDK.navigation.open('/chat')</script>" } })}\n\n`,
+                    ),
+                ];
+                let idx = 0;
+                return Promise.resolve({
+                    ok: true,
+                    body: {
+                        getReader: () => ({
+                            read: () => {
+                                if (idx < chunks.length) {
+                                    return Promise.resolve({
+                                        done: false,
+                                        value: chunks[idx++],
+                                    });
+                                }
+                                return new Promise((resolve) => {
+                                    releaseRead = () =>
+                                        resolve({
+                                            done: true,
+                                            value: undefined,
+                                        });
+                                });
+                            },
+                        }),
+                    },
+                });
+            }
+            return baseFetch(url, options);
+        });
+        renderDirectory();
+        fireEvent.click(
+            await screen.findByRole("button", { name: "Custom home page" }),
+        );
+        fireEvent.change(
+            await screen.findByPlaceholderText(
+                "e.g., A glowing starfield where planets open my favorite Concierge spaces",
+            ),
+            { target: { value: "Starfield launcher" } },
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Generate & Set as Home" }),
+        );
+
+        const studio = await screen.findByTestId("home-creation-studio");
+        await waitFor(() =>
+            expect(studio).toHaveTextContent(
+                "ConciergeSDK.navigation.open('/chat')",
+            ),
+        );
+        expect(studio).toHaveTextContent(
+            "Starfield portal with clickable Concierge routes",
+        );
+        expect(
+            screen.queryByText("or choose an existing app"),
+        ).not.toBeInTheDocument();
+        expect(
+            screen.queryByRole("button", { name: "Generate & Set as Home" }),
+        ).not.toBeInTheDocument();
+
+        expect(
+            screen.queryByRole("button", { name: "Close" }),
+        ).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(screen.getByText("Stop this build?")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Stop build" }));
+        releaseRead?.();
+        expect(
+            await screen.findByRole("button", {
+                name: "Generate & Set as Home",
+            }),
+        ).toBeInTheDocument();
+        expect(screen.getByRole("textbox")).toHaveValue("Starfield launcher");
+    });
+
     test("renders large applets as chrome-less interactive widgets", async () => {
         renderDirectory();
 
@@ -613,7 +792,7 @@ describe("HomeAppletDirectory", () => {
             screen.getByRole("menuitem", { name: "Show as shortcut" }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole("menuitem", { name: "Edit" }),
+            screen.getByRole("menuitem", { name: "Discuss with agent" }),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("menuitem", { name: "Remove from Home" }),
@@ -715,7 +894,9 @@ describe("HomeAppletDirectory", () => {
         fireEvent.click(
             screen.getAllByRole("button", { name: "Card options" })[1],
         );
-        fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+        fireEvent.click(
+            screen.getByRole("menuitem", { name: "Discuss with agent" }),
+        );
 
         expect(
             await screen.findByTestId("home-modify-applet-dialog"),
@@ -1443,3 +1624,11 @@ describe("HomeAppletDirectory", () => {
         expect(screen.getByText("This group is empty.")).toBeInTheDocument();
     });
 });
+
+jest.mock("@/src/hooks/useOpenAppletDiscussion", () => ({
+    __esModule: true,
+    default: () => ({
+        openDiscussion: jest.fn().mockResolvedValue(true),
+        isOpening: false,
+    }),
+}));

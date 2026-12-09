@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { v4 as uuidv4 } from "uuid";
 import { sanitizeAppRedirect } from "../../../../src/utils/auth";
+import { isLocalDevelopmentAuthEnabled } from "../../utils/local-development-auth.js";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const ONE_HOUR_SECONDS = 60 * 60;
@@ -35,6 +36,9 @@ const createMockToken = (email) => {
 };
 
 export async function GET(request) {
+    if (!isLocalDevelopmentAuthEnabled()) {
+        return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
     const { searchParams } = new URL(request.url);
     const action = searchParams.get("action");
     const postLoginRedirectUrl = sanitizeAppRedirect(
@@ -66,6 +70,9 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
+    if (!isLocalDevelopmentAuthEnabled()) {
+        return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
     try {
         const body = await request.json();
         const { email } = body;

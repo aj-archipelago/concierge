@@ -11,6 +11,16 @@ import {
     deleteMediaFile,
 } from "../../utils/media-service-utils";
 import User from "../../models/user.mjs";
+import State from "../../models/assistant-material-state.mjs";
+import { fetchPublicFileBytes } from "../../utils/publicMediaUrlValidation.js";
+import { createHash } from "node:crypto";
+jest.mock("../../models/assistant-material-state.mjs", () => ({
+    __esModule: true,
+    default: { findOneAndUpdate: jest.fn(), updateOne: jest.fn() },
+}));
+jest.mock("../../utils/publicMediaUrlValidation.js", () => ({
+    fetchPublicFileBytes: jest.fn(),
+}));
 jest.mock("../../utils/auth", () => ({ getCurrentUser: jest.fn() }));
 jest.mock("../../utils/colleagues.js", () => ({
     requireColleague: jest.fn(),
@@ -37,12 +47,16 @@ const assistant = {
     isOwner: true,
     materialsContext: "applet-shared:bbbbbbbbbbbbbbbbbbbbbbbb",
 };
-const request = (path) =>
+const request = (path, revision = "missing") =>
     new Request(
         `http://localhost/api/colleagues/specialist/materials?path=${encodeURIComponent(path)}`,
+        { headers: { "If-Match": revision } },
     );
 beforeEach(() => {
     jest.resetAllMocks();
+    State.findOneAndUpdate.mockResolvedValue({});
+    State.updateOne.mockResolvedValue({ modifiedCount: 1 });
+    fetchPublicFileBytes.mockResolvedValue(Buffer.from("instructions"));
     getCurrentUser.mockResolvedValue({ _id: "user-a", contextId: "alice" });
     requireColleague.mockResolvedValue(assistant);
     listMediaFiles.mockResolvedValue([
@@ -58,9 +72,18 @@ beforeEach(() => {
     deleteMediaFile.mockResolvedValue({ success: true });
 });
 test("materials keep their folder paths in a definition-owned storage scope", async () => {
-    expect((await POST(request("skills/check/SKILL.md"), context)).status).toBe(
-        200,
-    );
+    fetchPublicFileBytes.mockResolvedValueOnce(Buffer.from("old"));
+    expect(
+        (
+            await POST(
+                request(
+                    "skills/check/SKILL.md",
+                    createHash("sha256").update("old").digest("hex"),
+                ),
+                context,
+            )
+        ).status,
+    ).toBe(200);
     expect(uploadBufferToMediaService).toHaveBeenCalledWith(
         expect.any(Buffer),
         expect.objectContaining({ filename: "SKILL.md" }),
@@ -72,7 +95,12 @@ test("materials keep their folder paths in a definition-owned storage scope", as
             }),
         }),
     );
-    const result = await (await GET(request(""), context)).json();
+    const result = await (
+        await GET(
+            new Request("http://localhost/api/colleagues/specialist/materials"),
+            context,
+        )
+    ).json();
     expect(result.files).toEqual([
         { path: "skills/check/SKILL.md", size: null },
     ]);
@@ -95,7 +123,17 @@ test("viewers read but cannot upload or delete; failed deletion is not success",
     expect((await DELETE(request("x"), context)).status).toBe(403);
     requireColleague.mockResolvedValue(assistant);
     deleteMediaFile.mockResolvedValue(null);
-    expect((await DELETE(request("x"), context)).status).toBe(400);
+    expect(
+        (
+            await DELETE(
+                request(
+                    "skills/check/SKILL.md",
+                    createHash("sha256").update("instructions").digest("hex"),
+                ),
+                context,
+            )
+        ).status,
+    ).toBe(503);
 });
 test("sharing translates user IDs to contexts and only owners may change it", async () => {
     const id = "aaaaaaaaaaaaaaaaaaaaaaaa";

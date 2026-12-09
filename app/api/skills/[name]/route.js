@@ -1,3 +1,4 @@
+import { getBuiltInSkill } from "../../../../src/utils/skills.js";
 import { NextResponse } from "next/server";
 import { getCurrentUser, handleError } from "../../utils/auth";
 import Skill from "../../models/skill";
@@ -44,6 +45,14 @@ export async function GET(request, { params }) {
             storageTarget,
         );
 
+        if (content === null)
+            return NextResponse.json(
+                {
+                    error: "Skill content is unavailable. Retry before using or editing it.",
+                },
+                { status: 503 },
+            );
+
         // List all files in the skill directory
         const allFiles = await listSkillFiles(user.contextId, skillName);
 
@@ -70,6 +79,20 @@ export async function PUT(request, { params }) {
         const { name } = params;
         const body = await request.json();
         const skillName = name.toLowerCase();
+        if (getBuiltInSkill(skillName))
+            return NextResponse.json(
+                { error: "Built-in skills cannot be edited" },
+                { status: 403 },
+            );
+        if (
+            body.content !== undefined &&
+            (typeof body.content !== "string" ||
+                Buffer.byteLength(body.content, "utf8") > 100000)
+        )
+            return NextResponse.json(
+                { error: "SKILL.md must be UTF-8 text of at most 100 KB" },
+                { status: 400 },
+            );
 
         // Block renames
         if (body.name !== undefined && body.name.toLowerCase() !== skillName) {
@@ -108,16 +131,34 @@ export async function PUT(request, { params }) {
                 const existingMarkdown =
                     contentToUpload !== undefined
                         ? contentToUpload
-                        : ((await readBlobContent(
+                        : await readBlobContent(
                               `skills/${skillName}/${SKILL_MD}`,
                               storageTarget,
-                          )) ?? "");
+                          );
+                if (existingMarkdown === null)
+                    return NextResponse.json(
+                        {
+                            error: "Skill content is unavailable. Retry before editing it.",
+                        },
+                        { status: 503 },
+                    );
                 contentToUpload = mergeSkillDescriptionOverflowIntoMarkdown(
                     overflow,
                     existingMarkdown,
                 );
             }
         }
+
+        if (
+            contentToUpload !== undefined &&
+            Buffer.byteLength(contentToUpload, "utf8") > 100000
+        )
+            return NextResponse.json(
+                {
+                    error: "SKILL.md must be at most 100 KB including the description",
+                },
+                { status: 413 },
+            );
 
         // Validate the model before touching blob storage so a bad description
         // doesn't leave SKILL.md updated while MongoDB stays on the old value.

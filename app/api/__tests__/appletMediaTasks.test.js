@@ -108,6 +108,9 @@ describe("POST /api/applet/media", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         process.env = { ...originalEnv, ENABLE_XAI_TRANSCRIBE: "true" };
+        delete process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION;
+        delete process.env.ENABLE_MAI_TRANSCRIBE;
+        delete process.env.ENABLE_XAI_TRANSCRIBE_DEFAULT;
         lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
         getCurrentUser.mockResolvedValue({
             _id: "user-1",
@@ -1064,7 +1067,7 @@ describe("POST /api/applet/media", () => {
 
         expect(response.status).toBe(400);
         expect(data.error).toBe(
-            "modelOption must be one of: Whisper, NeuralSpace, Gemini, MAI-Transcribe-1.5, xAI, xAI + Gemini",
+            "modelOption must be one of: Whisper, NeuralSpace, Gemini, MAI-Transcribe-1.5, MAI-Transcribe-2, xAI, xAI + Gemini",
         );
         expect(createBackgroundTask).not.toHaveBeenCalled();
     });
@@ -1098,6 +1101,143 @@ describe("POST /api/applet/media", () => {
                 highlightWords: false,
             }),
         );
+    });
+
+    describe("configured default transcription model", () => {
+        const transcribe = async (body = {}) => {
+            const response = await POST(
+                createRequest({
+                    operation: "transcribe",
+                    url: "https://example.com/video.mp4",
+                    ...body,
+                }),
+            );
+            return {
+                response,
+                args: createBackgroundTask.mock.calls[0]?.[0],
+            };
+        };
+
+        test("uses a configured MAI-Transcribe-2 default with MAI task handling", async () => {
+            process.env.ENABLE_MAI_TRANSCRIBE = "true";
+            process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "MAI-Transcribe-2";
+
+            const { response, args } = await transcribe({
+                responseFormat: "vtt",
+            });
+
+            expect(response.status).toBe(200);
+            expect(args.timeout).toBe(60 * 60 * 1000);
+            expect(args.metadata.modelOption).toBe("MAI-Transcribe-2");
+        });
+
+        test.each(["mai-2", "MAI-Transcribe-2 "])(
+            "resolves the default alias %p to its canonical option",
+            async (value) => {
+                process.env.ENABLE_MAI_TRANSCRIBE = "true";
+                process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = value;
+
+                const { args } = await transcribe();
+
+                expect(args.metadata.modelOption).toBe("MAI-Transcribe-2");
+            },
+        );
+
+        test("follows a non-MAI default for plain requests", async () => {
+            process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "Whisper";
+
+            const { args } = await transcribe();
+
+            expect(args.metadata.modelOption).toBe("Whisper");
+        });
+
+        test("keeps word timestamps on a MAI-Transcribe-2 default", async () => {
+            process.env.ENABLE_MAI_TRANSCRIBE = "true";
+            process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "MAI-Transcribe-2";
+
+            const { args } = await transcribe({
+                responseFormat: "vtt",
+                wordTimestamped: true,
+                highlightWords: true,
+            });
+
+            expect(args.timeout).toBe(60 * 60 * 1000);
+            expect(args.metadata).toEqual(
+                expect.objectContaining({
+                    modelOption: "MAI-Transcribe-2",
+                    wordTimestamped: true,
+                    highlightWords: true,
+                }),
+            );
+        });
+
+        test("follows a MAI-Transcribe-2 default for word timestamps when xAI is off", async () => {
+            process.env.ENABLE_XAI_TRANSCRIBE = "false";
+            process.env.ENABLE_MAI_TRANSCRIBE = "true";
+            process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "MAI-Transcribe-2";
+
+            const { args } = await transcribe({ wordTimestamped: true });
+
+            expect(args.metadata.modelOption).toBe("MAI-Transcribe-2");
+        });
+
+        test.each(["Whisper", "Gemini", "MAI-Transcribe-1.5"])(
+            "keeps word-timestamped requests on xAI plus Gemini for a %s default",
+            async (value) => {
+                process.env.ENABLE_MAI_TRANSCRIBE = "true";
+                process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = value;
+
+                const { args } = await transcribe({
+                    responseFormat: "vtt",
+                    wordTimestamped: true,
+                });
+
+                expect(args.metadata).toEqual(
+                    expect.objectContaining({
+                        modelOption: "xAI + Gemini",
+                        wordTimestamped: true,
+                    }),
+                );
+            },
+        );
+
+        test("keeps YouTube on Gemini and explicit models unchanged", async () => {
+            process.env.ENABLE_MAI_TRANSCRIBE = "true";
+            process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = "MAI-Transcribe-2";
+
+            const youtube = await transcribe({
+                url: "https://www.youtube.com/watch?v=abc123",
+            });
+            expect(youtube.args.metadata.modelOption).toBe("Gemini");
+
+            createBackgroundTask.mockClear();
+            const explicit = await transcribe({ modelOption: "Whisper" });
+            expect(explicit.args.metadata.modelOption).toBe("Whisper");
+        });
+
+        test.each([
+            ["unset", undefined, "true"],
+            ["disabled", "MAI-Transcribe-2", "false"],
+            ["xAI plus Gemini", "xAI + Gemini", "true"],
+        ])(
+            "keeps xAI plus Gemini when the default is %s",
+            async (_label, value, maiEnabled) => {
+                process.env.ENABLE_MAI_TRANSCRIBE = maiEnabled;
+                if (value) process.env.TRANSCRIBE_DEFAULT_MODEL_OPTION = value;
+
+                const { args } = await transcribe();
+
+                expect(args.metadata.modelOption).toBe("xAI + Gemini");
+            },
+        );
+
+        test("falls back to Whisper only when xAI is off and no default is set", async () => {
+            process.env.ENABLE_XAI_TRANSCRIBE = "false";
+
+            const { args } = await transcribe();
+
+            expect(args.metadata.modelOption).toBe("Whisper");
+        });
     });
 
     test("validates required operation payloads before enqueueing", async () => {

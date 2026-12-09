@@ -231,7 +231,7 @@ function Translation({
                             <option
                                 value={TRANSLATION_STRATEGIES.GEMINI_31_PRO}
                             >
-                                {t("Newest Google (Gemini 3.1 Pro)")}
+                                {t("Gemini 4 Argon")}
                             </option>
                             <option value={TRANSLATION_STRATEGIES.GPT_55}>
                                 {t("Newest OpenAI (GPT 5.5)")}
@@ -244,7 +244,7 @@ function Translation({
                             <option
                                 value={TRANSLATION_STRATEGIES.GEMINI_3_FLASH}
                             >
-                                {t("Fastest Google (Gemini 3.7 Flash)")}
+                                {t("Gemini 3.8 Flash")}
                             </option>
                             <option value={TRANSLATION_STRATEGIES.GPT_54_MINI}>
                                 {t("Fastest OpenAI (GPT 5.4 Mini)")}

@@ -25,7 +25,7 @@ export default async function ChatPage({ params, searchParams }) {
     if (forceClient) {
         return (
             <div className="flex flex-col h-full">
-                <Chat viewingChat={null} />
+                <Chat viewingChat={null} chatIdOverride={id} />
             </div>
         );
     }
@@ -88,7 +88,7 @@ export default async function ChatPage({ params, searchParams }) {
     return (
         <HydrationBoundary state={dehydrate(queryClient)}>
             <div className="flex flex-col h-full">
-                <Chat viewingChat={viewingChat} />
+                <Chat viewingChat={viewingChat} chatIdOverride={id} />
             </div>
         </HydrationBoundary>
     );

@@ -1,7 +1,32 @@
 // Run in the selected deployment environment before activating the new workers.
-// Without --apply this prints the additive index plan and opens no connection.
+// Without --apply or --verify-only this prints the plan and opens no connection.
+import { ASSISTANT_MESSAGE_PENDING_INDEX } from "../app/api/models/assistant-message-indexes.mjs";
+
 const plan = {
+    notifications: [
+        { key: { assistantRootId: 1 }, name: "assistantRootId_1" },
+        { key: { createdAt: -1, _id: -1 }, name: "createdAt_-1__id_-1" },
+    ],
+    taskpublications: [{ key: { automationId: 1 }, name: "automationId_1" }],
+    assistanttaskconnections: [{ key: { owner: 1 }, name: "owner_1" }],
+    pathways: [{ key: { updatedAt: -1 }, name: "updatedAt_-1" }],
+    shares: [{ key: { updatedAt: -1 }, name: "updatedAt_-1" }],
+    appletshareddatarevisions: [
+        {
+            key: { revision: -1, createdAt: -1 },
+            name: "revision_-1_createdAt_-1",
+        },
+    ],
     tasks: [
+        {
+            // Cosmos needs the equality fields in the explicit sort too.
+            key: { owner: 1, assistantEntityId: 1, createdAt: -1 },
+            name: "owner_1_assistantEntityId_1_createdAt_-1",
+        },
+        {
+            key: { owner: 1, assistantEntityId: 1, updatedAt: -1 },
+            name: "owner_1_assistantEntityId_1_updatedAt_-1",
+        },
         {
             // Team pagination sorts by this exact pair in Cosmos DB.
             key: { createdAt: -1, _id: -1 },
@@ -21,12 +46,14 @@ const plan = {
         },
     ],
     assistantmessages: [
+        ASSISTANT_MESSAGE_PENDING_INDEX,
         {
             key: { createdAt: 1, _id: 1 },
             name: "createdAt_1__id_1",
         },
     ],
     automations: [
+        { key: { entityId: 1 }, name: "entityId_1" },
         {
             // Cosmos requires the compound index to match the sort fields;
             // an equality filter on enabled does not permit an index prefix.
@@ -35,8 +62,20 @@ const plan = {
         },
     ],
 };
-if (!process.argv.includes("--apply")) {
-    console.log(JSON.stringify(plan, null, 2));
+const apply = process.argv.includes("--apply");
+const verifyOnly = process.argv.includes("--verify-only");
+if (apply && verifyOnly) throw new Error("Choose --apply or --verify-only.");
+const collectionName = process.argv
+    .find((argument) => argument.startsWith("--collection="))
+    ?.slice("--collection=".length);
+if (collectionName && !Object.hasOwn(plan, collectionName)) {
+    throw new Error(`Unknown background collection: ${collectionName}`);
+}
+const selectedPlan = collectionName
+    ? { [collectionName]: plan[collectionName] }
+    : plan;
+if (!apply && !verifyOnly) {
+    console.log(JSON.stringify(selectedPlan, null, 2));
 } else {
     const { MongoClient } = await import("mongodb");
     if (!process.env.MONGO_URI) throw new Error("MONGO_URI is required");
@@ -48,9 +87,9 @@ if (!process.argv.includes("--apply")) {
     });
     try {
         await client.connect();
-        for (const [name, indexes] of Object.entries(plan)) {
+        for (const [name, indexes] of Object.entries(selectedPlan)) {
             const collection = client.db().collection(name);
-            for (const index of indexes) {
+            for (const index of apply ? indexes : []) {
                 console.log(`Ensuring ${name}.${index.name}`);
                 await collection.createIndex(index.key, {
                     name: index.name,
@@ -75,6 +114,17 @@ if (!process.argv.includes("--apply")) {
             console.log(
                 `Verified ${indexes.length} background indexes on ${name}`,
             );
+            if (name === "assistantmessages") {
+                // Metadata alone did not catch the production Cosmos sort failure.
+                // Verify the actual scheduler read without loading message payloads.
+                await collection
+                    .find({ status: "pending" }, { projection: { _id: 1 } })
+                    .sort(ASSISTANT_MESSAGE_PENDING_INDEX.key)
+                    .limit(1)
+                    .maxTimeMS(10000)
+                    .toArray();
+                console.log("Verified pending assistant-message read");
+            }
         }
     } finally {
         await client.close();

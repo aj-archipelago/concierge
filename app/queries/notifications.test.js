@@ -14,8 +14,56 @@ import {
     runClientSideCompletionHandler,
     shouldClearHandledTaskGuards,
     useInbox,
+    useInfiniteInbox,
+    useRunTask,
 } from "./notifications";
 import axios from "../utils/axios-client";
+import { temporarilyUnavailableMediaProviders } from "../../src/utils/mediaAvailability";
+
+jest.mock("react-toastify", () => ({ toast: { info: jest.fn() } }));
+
+test("blocks affected media submission without changing the draft, and restores it when the provider is re-enabled", async () => {
+    const client = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+    });
+    const wrapper = ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result, unmount } = renderHook(() => useRunTask(), { wrapper });
+    const draft = Object.freeze({
+        type: "media-generation",
+        model: "replicate-qwen-image-edit-plus",
+        prompt: "Keep this prompt",
+        inputImageUrl: "https://example.com/reference.png",
+        settings: Object.freeze({ quality: "draft" }),
+    });
+    const providers = temporarilyUnavailableMediaProviders.splice(
+        0,
+        temporarilyUnavailableMediaProviders.length,
+        "replicate",
+    );
+    try {
+        axios.post.mockClear();
+        await act(async () => {
+            await expect(result.current.mutateAsync(draft)).rejects.toThrow();
+        });
+        expect(axios.post).not.toHaveBeenCalled();
+        temporarilyUnavailableMediaProviders.splice(0);
+        axios.post.mockResolvedValueOnce({ data: { taskId: "restored-task" } });
+        await act(async () => {
+            await result.current.mutateAsync(draft);
+        });
+        expect(axios.post).toHaveBeenCalledWith("/api/tasks", draft);
+    } finally {
+        temporarilyUnavailableMediaProviders.splice(
+            0,
+            temporarilyUnavailableMediaProviders.length,
+            ...providers,
+        );
+        unmount();
+        client.clear();
+    }
+});
 
 jest.mock("../utils/axios-client", () => ({
     __esModule: true,
@@ -852,4 +900,75 @@ it("keeps a grouped team card intact and does not reinsert digest or duplicate t
         },
     );
     expect(data.requests).toEqual([grouped]);
+});
+
+describe("useInfiniteInbox failure recovery", () => {
+    let queryClient;
+    const page = {
+        requests: [{ _id: "notification-1", inboxKind: "notification" }],
+        hasMore: true,
+    };
+    const wrapper = ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+            {children}
+        </QueryClientProvider>
+    );
+
+    beforeEach(() => {
+        axios.get.mockReset();
+        queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+    });
+    afterEach(() => queryClient.clear());
+
+    it("keeps HTTP failures out of the page cache and recovers on retry", async () => {
+        axios.get.mockRejectedValueOnce(
+            new Error("Request failed with status code 500"),
+        );
+        const { result } = renderHook(() => useInfiniteInbox(), { wrapper });
+        await waitFor(() => expect(result.current.isError).toBe(true));
+        expect(result.current.data).toBeUndefined();
+        axios.get.mockResolvedValueOnce({ data: page });
+        await act(async () => {
+            await result.current.refetch();
+        });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.data.pages).toEqual([page]);
+        expect(axios.get).toHaveBeenLastCalledWith(
+            "/api/inbox?showDismissed=true&page=1&limit=10",
+            { signal: expect.any(AbortSignal) },
+        );
+    });
+
+    it.each([
+        { error: "database unavailable" },
+        { requests: [null] },
+        { requests: [{}] },
+    ])("rejects malformed successful responses: %j", async (data) => {
+        axios.get.mockResolvedValue({ data });
+        const { result } = renderHook(() => useInfiniteInbox(), { wrapper });
+        await waitFor(() => expect(result.current.isError).toBe(true));
+        expect(result.current.error.message).toBe("Invalid inbox response");
+        expect(result.current.data).toBeUndefined();
+    });
+
+    it("preserves loaded notifications when the next page or refresh fails", async () => {
+        axios.get.mockResolvedValueOnce({ data: page });
+        const { result } = renderHook(() => useInfiniteInbox(), { wrapper });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        axios.get.mockRejectedValue(new Error("Inbox unavailable"));
+        await act(async () => {
+            await result.current.fetchNextPage();
+        });
+        await waitFor(() =>
+            expect(result.current.isFetchNextPageError).toBe(true),
+        );
+        expect(result.current.data.pages).toEqual([page]);
+        await act(async () => {
+            await result.current.refetch();
+        });
+        await waitFor(() => expect(result.current.isRefetchError).toBe(true));
+        expect(result.current.data.pages).toEqual([page]);
+    });
 });

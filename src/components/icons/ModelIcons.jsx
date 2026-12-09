@@ -31,6 +31,18 @@ export function GoogleGeminiIcon({ className = "w-4 h-4" }) {
     );
 }
 
+export function DeepSeekIcon({ className = "w-4 h-4" }) {
+    return (
+        <img
+            src={`${basePath || ""}/assets/deepseek-icon.svg`}
+            alt="DeepSeek"
+            className={`${className} object-contain`}
+            loading="eager"
+            decoding="sync"
+        />
+    );
+}
+
 export function AnthropicIcon({ className = "w-4 h-4" }) {
     return (
         <img

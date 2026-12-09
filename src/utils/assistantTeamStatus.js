@@ -102,7 +102,8 @@ export function teamCounts(team) {
     };
 }
 export function teamCurrentWork(team, t) {
-    if (!isTeamActive(team)) return t(`teams.state.${teamState(team)}`);
+    if (!isTeamActive(team))
+        return team.resultSummary || t(`teams.state.${teamState(team)}`);
     if (teamState(team) === "unconfirmed") return t("teams.staleHint");
     const names = team.members
         .filter((m) =>

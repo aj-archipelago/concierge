@@ -1,3 +1,4 @@
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import {
@@ -40,6 +41,7 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        await requireConnectorEnabled("atlassian");
 
         const body = await request.json();
         const rawRedirect = body.redirectUri;
@@ -120,7 +122,7 @@ export async function POST(request) {
         console.error("MCP OAuth init error:", err);
         return NextResponse.json(
             { error: err.message || "MCP init failed" },
-            { status: 500 },
+            { status: err.status || 500 },
         );
     }
 }

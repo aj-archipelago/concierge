@@ -8,8 +8,14 @@ import { GET } from "../../tasks/[id]/route.js";
 import Task from "../../models/task.mjs";
 import File from "../../models/file.js";
 import MediaItem from "../../models/media-item.mjs";
+import { grantTargetForRouting } from "../file-route-utils.js";
+import { buildMediaHelperFileParams } from "../../../../src/utils/storageTargets.js";
 import { buildMediaVariables } from "../../../../src/utils/mediaGenerationVariables.js";
 
+jest.mock("../shareAccess.js", () => ({ resolveShareAccess: jest.fn() }));
+jest.mock("../../applet/access.js", () => ({
+    validateAppletAccess: jest.fn(),
+}));
 jest.mock("../../../../src/graphql", () => ({
     SYS_MODEL_METADATA: "metadata",
 }));
@@ -151,6 +157,10 @@ test("describe returns only the chosen model and resolves conditional settings",
             .options.map((o) => o.value),
     ).toEqual(["720p"]);
     expect(result.imageRoleLimits.start_frame).toEqual([0, 1]);
+    expect(result.pricingNote).toContain(
+        "no per-generation quote or billing receipt",
+    );
+    expect(result.pricingNote).toContain("wait for their decision");
     expect(createBackgroundTask).not.toHaveBeenCalled();
 });
 
@@ -363,6 +373,7 @@ test("status exposes all saved outputs without metadata and cannot read another 
     const result = await call({ operation: "status", taskId });
     expect(result.outputs).toHaveLength(2);
     expect(result.outputs[1].hash).toBe("two");
+    expect(result.verification).toContain("no billing amount");
     expect(result).not.toHaveProperty("providerMetadata");
     expect(createBackgroundTask).not.toHaveBeenCalled();
 });
@@ -396,4 +407,107 @@ test("reordered settings reuse the same request receipt", async () => {
     await generate({ settings: { duration: 5, resolution: "720p" } });
     await generate({ settings: { resolution: "720p", duration: 5 } });
     expect(createBackgroundTask).toHaveBeenCalledTimes(1);
+});
+
+test("routes current-chat images and completed TTS through their scoped read grants", async () => {
+    const mediaId = "b".repeat(24);
+    const audio = { type: "audio", blobPath: "media/project/voice.wav" };
+    MediaItem.findOne.mockReturnValue({ lean: async () => audio });
+    checkMediaFile.mockImplementation(async ({ blobPath, storageTarget }) => {
+        const grant = grantTargetForRouting(
+            buildMediaHelperFileParams({ storageTarget }),
+            ["read"],
+        );
+        if (
+            grant.owner !== user.contextId ||
+            !blobPath.startsWith(grant.prefix)
+        )
+            return null;
+        return { url: "https://files.example/signed", blobPath };
+    });
+    const args = {
+        references: [
+            {
+                type: "image",
+                blobPath: "chats/chat/frame.jpg",
+                chatId: "other",
+            },
+            { type: "audio", mediaId, blobPath: "chats/other/spoof.wav" },
+        ],
+    };
+    await generate(args);
+    await generate(args);
+    expect(MediaItem.findOne).toHaveBeenCalledWith({
+        _id: mediaId,
+        user: user._id,
+        status: "completed",
+    });
+    expect(createBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(createBackgroundTask.mock.calls[0][0].metadata).toMatchObject({
+        inputImageBlobPath: "chats/chat/frame.jpg",
+        inputAudioBlobPath: audio.blobPath,
+    });
+});
+
+test("a raw reference cannot select a different chat or substitute a hash after a path miss", async () => {
+    await expect(
+        generate({
+            references: [
+                { type: "image", url: "https://files.example/valid" },
+                {
+                    type: "image",
+                    blobPath: "chats/chat-other/image.jpg",
+                    chatId: "chat-other",
+                    hash: "alternate",
+                },
+            ],
+        }),
+    ).rejects.toMatchObject({
+        status: 404,
+        message: "Reference 2 is unavailable in your files",
+    });
+    expect(checkMediaFile).not.toHaveBeenCalled();
+    checkMediaFile.mockResolvedValue(null);
+    await expect(
+        generate({
+            references: [
+                {
+                    type: "image",
+                    blobPath: "global/missing.png",
+                    hash: "alternate",
+                },
+            ],
+        }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(checkMediaFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+            storageTarget: expect.objectContaining({
+                fileScope: "global",
+                contextId: user.contextId,
+            }),
+            fallbackToHash: false,
+        }),
+    );
+    expect(createBackgroundTask).not.toHaveBeenCalled();
+});
+
+test("an owner-checked ID with only a URL cannot borrow a caller's path or hash", async () => {
+    const url = "https://files.example/verified?sig=fixture";
+    File.findOne.mockReturnValue({
+        lean: async () => ({ url, mimeType: "image/jpeg" }),
+    });
+    await generate({
+        references: [
+            {
+                type: "image",
+                fileId: "f".repeat(24),
+                blobPath: "media/unrelated.png",
+                hash: "unrelated",
+            },
+        ],
+    });
+    expect(checkMediaFile).not.toHaveBeenCalled();
+    expect(createBackgroundTask.mock.calls[0][0].metadata.inputImageUrl).toBe(
+        url,
+    );
 });

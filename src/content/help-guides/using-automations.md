@@ -2,36 +2,34 @@
 id: "using-automations"
 title: "Assigning tasks"
 category: "automations"
-date: "2026-09-14"
+date: "2026-10-20"
 ---
 
-## Assigning tasks
+## Where did Automations go?
 
-Give an assistant a task to do once, on a schedule, or when files change. Each task keeps its instructions, supporting files, and history together.
+Automations are now Tasks. Your schedules, files, reports, sharing and old links still work. Tasks always opens the task desk; Assistants is a separate destination. Filter by All, Needs you, Working, Scheduled, Done or Drafts. Team history has its own pagination within the list.
 
-### Catch up on recent work
+In the sidebar, the checklist icon opens Tasks and the Wisp icon opens Assistants. A blue dot on Tasks means there are new updates.
 
-A dot on **Tasks** means there are unread task results or assistant messages. Open it to see **Recent**. Without a dot, Tasks opens **Assistants**; you can choose **Recent** or **All tasks** whenever you need them. Animated wisps accompany a list of the latest finished work, grouped by Today, Yesterday, and Earlier. Each row shows the assistant, task name, completion time, and a **New** label when you haven't read the result. The list shows the latest completion of each task; older runs remain in that task's history. Use the assistant filter to see one assistant’s work.
+## How do I start a task?
 
-Select a row to open its report on a separate view. Read the written update or rich page, share it, start another run, or edit the task. **Recent runs** opens the history when you need it. **Back to recent work** returns to the list, on desktop and mobile.
+Open Tasks → New task. Describe the result, choose an assistant, and leave When set to Now. Start task saves and starts background work. Save draft saves without running. Materials and details holds supporting files, acceptance criteria, a short name, and optional rich-page output. If a start fails after saving, retry the saved draft instead of creating another task.
 
-**Mark as read** clears only that task's current result. Other results stay new, and a later completion appears as new again. Read indicators are saved in this browser. New assistant messages and requests for help appear above recent work; open a message to follow its link or continue the conversation.
+## Can tasks run later or regularly?
 
-### Assign a task
+Choose Later for one future run, Repeat for a recurring schedule, or File changes for a supported workspace folder watch. Check the displayed timezone, then Schedule task. File watches only run while the shared workspace is running. Edit a task to fine-tune its schedule or pause future runs. Pausing a schedule does not cancel work already running.
 
-1. Choose **Assign a task** in Tasks.
-2. Pick **Assistant** and describe what you need. Include a time such as “every weekday at 8am” if you want it repeated.
-3. Use **Suggest with AI** to draft the details, or choose them yourself.
-4. Choose a written update or a **Rich page**, and set a schedule if needed.
-5. Choose **Create** to save the task, or **Create & customize** to open its settings.
+## What needs my attention?
 
-You can also open an assistant from **Assistants**, then choose **Assign a task**. The assistant is already selected. Tasks created in an assistant's chat stay assigned to that assistant. Existing unassigned tasks use your personal assistant.
+Needs you includes pending questions and work that failed or needs status verification. Open the task or team to see the question, error or current status. Answer in the existing conversation. Never interpret silence as approval or start another team just to check progress. Use live task tools to confirm status.
 
-### Find or change a task
+## How do teams work?
 
-**All tasks** lists all tasks, including those that haven't run yet. Filter by assistant and select a task to open it. Choose **Edit** to change its instructions, schedule, assistant, supporting files, or Home widget. **Back to results** finishes editing. Existing `/automations` links continue to work.
+In New task, choose the assistant responsible and optionally let it assemble a team when specialists would help. Team formation is decided during execution, not guaranteed by the checkbox. The coordinator retains responsibility for the result. Open team work to see the brief, pending questions, members, activity and outcomes. Stop a team from its existing team page and confirm its final state; pausing an assistant only stops future scheduled work.
 
-**Assistants** is a directory of your assistants. Choose an assistant to chat, assign them a task, or open their existing tasks. Options and memory are available inside their profile. **Back to assistants** returns to the directory.
+## Where are my results?
+
+Open a task for its latest result, pending question and run history. Existing full-page and run links remain valid. Done shows finished work; a recurring task can be Scheduled even after a completed run. Run on demand describes a manual schedule, not a failed or disabled task. Results follow the task's saved retention and sharing settings.
 
 ### Set a schedule
 
@@ -47,7 +45,11 @@ Assistants can use connected services such as Jira, Confluence, Slack, and GitHu
 
 ### Reports on Home
 
+Generated reports use a readable layout that fits Concierge, with a separate compact layout for Home. To use your own design, attach a template or reference and describe which parts to follow. Your design instructions take precedence over the default appearance, including a template that should keep the same colors in light and dark mode. Existing reports are not regenerated automatically; run the task again to apply new generation instructions.
+
 Use **Produce HTML output** in the editor for rich reports such as a daily digest. **Open full page** opens the full report. Enable **Show as a widget on the home screen** to see a compact version on Home. Open the widget full screen to read the full report.
+
+Concierge gives the assistant a dedicated output folder for each run. It can publish a report from that folder even if the final reply only contains a summary. You do not need to add file-location instructions to your task prompt. If the run produces no usable report, it is marked as failed and the previous successful report stays available. Working files saved elsewhere are not automatically shown as the report.
 
 Enable **Show as a widget on the home screen** when you want the latest run to appear on Home. Large Home tiles use the widget version; open **full screen** to read the full report. Older runs without a widget version show the full HTML until the automation runs again.
 
@@ -61,7 +63,11 @@ New rich reports and Home widgets cite their sources with ordinary links that al
 
 ### If a task fails
 
+After three consecutive scheduled runs reach the runtime limit, the scheduler waits at least six hours from the latest failure before trying again. **Run now** remains available, and a successful run restores the usual schedule.
+
 A failed run shows a short message, with **Technical details** you can expand when troubleshooting. Your task stays saved, and **Run now** starts another attempt. If an earlier report is available, it stays visible and is labelled as the last completed report. Failed attempts remain in **Recent runs**.
+
+When a notification offers **Retry**, it keeps the same run and its saved work. Review any files already created before retrying. The retry may wait for earlier work to finish and counts toward the same task limits. Your schedule is preserved.
 
 ## Work across assistants
 
@@ -71,8 +77,24 @@ Documents stay in your workspace. Each handoff carries the current stage, a shor
 
 If your input is needed, a notification opens a dedicated chat with the assistant that asked. Discuss the question normally. When the answer is clear, the assistant records your decision and the task resumes with that answer and your conditions. Rejection is passed back too; silence is never approval. A task marked **Waiting for replies** is paused between turns and can remain that way while you are away. Other independent work may continue. You do not need to rerun the task.
 
+Replies from other assistants resume the saved run automatically, including work completed while you were away. **Run now** starts a separate run. Use the existing run's notification when it needs your answer.
+
 ## Output retention
 
 Tasks keep the outputs of their latest 30 successful runs by default. The owner can change this in **Edit → Advanced → Output retention**, or choose **Keep all outputs**. Hourly cleanup removes older generated report files and full results, while keeping each run’s date and status in history. Expired reports display **Output expired**.
 
 The current report, instructions, uploaded materials, and outputs saved separately are preserved. Cleanup waits while a task is running or waiting for an answer. Copy a report outside the task’s output folder if you want to keep it permanently. Increasing retention does not restore outputs already removed.
+
+Home keeps the last successful report visible while a refresh runs or if it fails. A notice shows the latest refresh status; the report timestamp continues to show when the displayed report was produced. Full screen opens that same saved report.
+
+If a run cannot initialize its connection, load its task handler, or continue after a worker interruption, it is marked as failed with an error instead of remaining pending or in progress. Check the failed run before choosing **Run now** again.
+
+Large HTML reports are saved as complete files and open through the same report controls. A failed save does not replace the previous published report.
+
+### Publish a Task as an API
+
+Open the Task’s **Share → API** tab, enter a pathway name, select the connections it needs, and choose **Publish Task as API**. Copy the GraphQL call into your integration and use its existing Cortex API credentials. Anyone with access to that API can run the Task. Its schedule can be paused. Set **Output format** in the Task editor for HTML email, JSON, or another response format.
+
+To switch an existing Workspace integration, publish under that Workspace’s exact pathway name in your account. **Unpublish** restores the original handler. The API run uses the assigned Assistant’s instructions, skills, attached materials, Task files, and the selected hosted connectors. For long jobs, supply a random UUID v4 as `taskRequestId` and use `waitForTask: false`. Repeat the same call with the same ID and inputs until `resultData` reports completion.
+
+An Assistant owner can attach authenticated services under **Assistants → Materials → Task connections**. Anyone who can run that Assistant in a Task can use the attached accounts. Manual and scheduled Tasks with attached connections use those services in an isolated run. Publishing shows which Assistant connections will be available to API callers. Removing a binding revokes it for future runs.

@@ -36,6 +36,30 @@ describe("automation utils", () => {
         validateAutomationSlug,
     } = require("./utils");
 
+    test("one-time tasks preserve their timestamp and never repeat", () => {
+        const runAt = "2030-04-01T12:00:00Z";
+        expect(normalizeSchedule({ frequency: "once", runAt })).toMatchObject({
+            frequency: "once",
+            runAt,
+        });
+        expect(
+            calculateNextRunAt(
+                { frequency: "once", runAt },
+                "UTC",
+                new Date("2030-04-01T11:00:00Z"),
+            ),
+        ).toEqual(new Date(runAt));
+        expect(
+            calculateNextRunAt(
+                { frequency: "once", runAt },
+                "UTC",
+                new Date(runAt),
+            ),
+        ).toBeNull();
+        expect(
+            calculateNextRunAt({ frequency: "once", runAt: "invalid" }),
+        ).toBeNull();
+    });
     test("automationEffectiveEnabled rejects manual schedules", () => {
         expect(automationEffectiveEnabled(true, { frequency: "manual" })).toBe(
             false,
@@ -274,6 +298,32 @@ describe("automation utils", () => {
             "Copy URLs from the supplied source records",
         );
         expect(contract).not.toContain("ConciergeSDK.agent.render");
+        const {
+            GENERATED_HTML_DESIGN_GUIDE,
+        } = require("../../../src/utils/generatedHtmlDesign");
+        expect(contract.split(GENERATED_HTML_DESIGN_GUIDE)).toHaveLength(2);
+        expect(contract.indexOf("FULL REPORT — html:")).toBeLessThan(
+            contract.indexOf("HOME WIDGET — widgetHtml only:"),
+        );
+    });
+
+    test("sanitized reports retain authored styles through host theme injection", () => {
+        const {
+            sanitizeGeneratedHtml,
+            applyAutomationHtmlTheme,
+        } = require("./utils");
+        const html =
+            '<html lang="ar" dir="rtl"><head><style>body { color: #123; background: #fff; } @layer brand { .title { font-size: 28px; } }</style></head><body class="brand"><h1>Report</h1><script>alert(1)</script></body></html>';
+        const result = applyAutomationHtmlTheme(
+            sanitizeGeneratedHtml(html),
+            "dark",
+        );
+        expect(result).toContain('dir="rtl"');
+        expect(result).toContain('class="brand"');
+        expect(result).toContain("body { color: #123; background: #fff; }");
+        expect(result).toContain("@layer brand");
+        expect(result).not.toContain("<script>");
+        expect(result).not.toContain("!important");
     });
 
     test("lists supporting files without automation instructions or generated outputs", async () => {

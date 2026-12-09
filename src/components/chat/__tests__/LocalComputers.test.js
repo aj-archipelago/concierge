@@ -11,6 +11,25 @@ jest.mock("../../../contexts/LanguageProvider", () => ({
     LanguageContext: require("react").createContext({ direction: "ltr" }),
 }));
 
+jest.mock("../../../hooks/useColleagues", () => ({
+    useAssistantDirectory: () => ({ data: { colleagues: [] } }),
+}));
+jest.mock(
+    "../../colleagues/AssistantPicker",
+    () =>
+        function Picker({ onSelect }) {
+            return (
+                <button
+                    onClick={() =>
+                        onSelect({ id: "searched", name: "Search result" })
+                    }
+                >
+                    Choose search result
+                </button>
+            );
+        },
+);
+
 describe("local computer pairing", () => {
     const originalFetch = global.fetch;
     beforeEach(() => {
@@ -75,5 +94,44 @@ describe("local computer pairing", () => {
                 }),
             ),
         );
+    });
+    it("can reset an unavailable assistant and select an assistant found by search", async () => {
+        const policy = {
+            allowOwnAssistants: true,
+            approvedAssistants: { archived: "allow" },
+        };
+        const original = global.fetch;
+        global.fetch = jest.fn(async (url, options) =>
+            url.endsWith("/policy")
+                ? {
+                      ok: true,
+                      json: async () => ({
+                          policy:
+                              options?.method === "PATCH"
+                                  ? { ...policy, approvedAssistants: {} }
+                                  : policy,
+                      }),
+                  }
+                : original(url, options),
+        );
+        render(<LocalComputers />);
+        fireEvent.click(await screen.findByText("Assistant access"));
+        expect(await screen.findByText("archived")).toBeVisible();
+        fireEvent.change(screen.getByRole("combobox"), {
+            target: { value: "default" },
+        });
+        await waitFor(() => expect(screen.queryByText("archived")).toBeNull());
+        expect(global.fetch).toHaveBeenCalledWith(
+            "/api/users/me/computers/policy",
+            expect.objectContaining({
+                method: "PATCH",
+                body: JSON.stringify({
+                    entityId: "archived",
+                    access: "default",
+                }),
+            }),
+        );
+        fireEvent.click(screen.getByText("Choose search result"));
+        expect(screen.getByText("Search result")).toBeVisible();
     });
 });

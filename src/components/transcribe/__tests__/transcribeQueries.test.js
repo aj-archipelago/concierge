@@ -16,6 +16,9 @@ describe("transcribeQueries", () => {
         ["NeuralSpace", QUERIES.TRANSCRIBE_NEURALSPACE],
         ["Gemini", QUERIES.TRANSCRIBE_GEMINI],
         ["MAI-Transcribe-1.5", QUERIES.TRANSCRIBE_MAI_15],
+        ["MAI-Transcribe-2", QUERIES.TRANSCRIBE_MAI_2],
+        ["MAI Transcribe 2", QUERIES.TRANSCRIBE_MAI_2],
+        ["mai-2", QUERIES.TRANSCRIBE_MAI_2],
         ["mai-1.5", QUERIES.TRANSCRIBE_MAI_15],
         ["MAI Transcribe 1.5", QUERIES.TRANSCRIBE_MAI_15],
         ["xAI", QUERIES.TRANSCRIBE_XAI],
@@ -148,4 +151,17 @@ describe("transcribeQueries", () => {
             supportsSubtitleLayoutTranscribeOption("MAI-Transcribe-1.5"),
         ).toBe(false);
     });
+});
+
+test("MAI 2 supports word timing and layout while 1.5 remains phrase-only", () => {
+    expect(isMaiTranscribeModelOption("MAI-Transcribe-2")).toBe(true);
+    expect(supportsWordTimestampedTranscribeOption("MAI-Transcribe-2")).toBe(
+        true,
+    );
+    expect(supportsSubtitleLayoutTranscribeOption("MAI-Transcribe-2")).toBe(
+        true,
+    );
+    expect(getTranscribeResult({ transcribe_mai_2: { result: "mai2" } })).toBe(
+        "mai2",
+    );
 });

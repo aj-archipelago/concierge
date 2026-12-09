@@ -405,6 +405,38 @@ const TRANSCRIBE_MAI_15 = gql`
     }
 `;
 
+const TRANSCRIBE_MAI_2 = gql`
+    query TranscribeMai2(
+        $file: String!
+        $text: String
+        $language: String
+        $wordTimestamped: Boolean
+        $maxLineCount: Int
+        $maxLineWidth: Int
+        $maxWordsPerLine: Int
+        $highlightWords: Boolean
+        $responseFormat: String
+        $async: Boolean
+        $contextId: String
+    ) {
+        transcribe_mai_2(
+            file: $file
+            text: $text
+            language: $language
+            wordTimestamped: $wordTimestamped
+            maxLineCount: $maxLineCount
+            maxLineWidth: $maxLineWidth
+            maxWordsPerLine: $maxWordsPerLine
+            highlightWords: $highlightWords
+            responseFormat: $responseFormat
+            async: $async
+            contextId: $contextId
+        ) {
+            result
+        }
+    }
+`;
+
 const TRANSCRIBE_GEMINI_35 = gql`
     query TranscribeGemini35(
         $file: String!
@@ -582,6 +614,14 @@ const ENTITIES = gql`
                 name
                 definition
             }
+        }
+    }
+`;
+
+export const RECOVER_MEDIA_PREDICTION = gql`
+    query RecoverMediaPrediction($originalRequestId: String!) {
+        media_recover_prediction(originalRequestId: $originalRequestId) {
+            result
         }
     }
 `;
@@ -1064,6 +1104,24 @@ const MEDIA_GENERATE = gql`
         $draft: Boolean
         $autoAspectRatio: Boolean
         $webGrounding: Boolean
+        $complexity: String
+        $frameCount: Int
+        $frameDurationMs: Int
+        $svgModel: String
+        $contextWindow: String
+        $keyframePositions: String
+        $multiPrompt: String
+        $videoReferenceType: String
+        $keepOriginalSound: Boolean
+        $characterOrientation: String
+        $textNormalization: Boolean
+        $creativity: Int
+        $grain: Boolean
+        $grainModel: String
+        $grainSize: Int
+        $grainDensity: Int
+        $grainStrength: Int
+        $saturation: Float
         $audioFormat: String
         $sampleRate: Int
         $bitrate: Int
@@ -1165,6 +1223,24 @@ const MEDIA_GENERATE = gql`
             draft: $draft
             autoAspectRatio: $autoAspectRatio
             webGrounding: $webGrounding
+            complexity: $complexity
+            frameCount: $frameCount
+            frameDurationMs: $frameDurationMs
+            svgModel: $svgModel
+            contextWindow: $contextWindow
+            keyframePositions: $keyframePositions
+            multiPrompt: $multiPrompt
+            videoReferenceType: $videoReferenceType
+            keepOriginalSound: $keepOriginalSound
+            characterOrientation: $characterOrientation
+            textNormalization: $textNormalization
+            creativity: $creativity
+            grain: $grain
+            grainModel: $grainModel
+            grainSize: $grainSize
+            grainDensity: $grainDensity
+            grainStrength: $grainStrength
+            saturation: $saturation
             audioFormat: $audioFormat
             sampleRate: $sampleRate
             bitrate: $bitrate
@@ -1314,7 +1390,38 @@ const SYS_MODEL_METADATA = gql`
     }
 `;
 
+const REVIEW_FILE = gql`
+    query ReviewFile(
+        $files: [String]
+        $fileAccessPlan: [FileAccessTargetInput]
+        $brief: String
+        $start: Float
+        $end: Float
+    ) {
+        sys_tool_analyzefile(
+            files: $files
+            fileAccessPlan: $fileAccessPlan
+            detailedInstructions: $brief
+            startSeconds: $start
+            endSeconds: $end
+        ) {
+            result
+            errors
+        }
+    }
+`;
+const WRITE_FILE_REVIEW = gql`
+    query WriteFileReview($chatHistory: [MultiMessage]) {
+        chat_concierge(chatHistory: $chatHistory) {
+            result
+            errors
+        }
+    }
+`;
+
 const QUERIES = {
+    REVIEW_FILE,
+    WRITE_FILE_REVIEW,
     AZURE_VIDEO_TRANSLATE,
     IMAGE,
     IMAGE_FLUX,
@@ -1351,6 +1458,7 @@ const QUERIES = {
     TRANSCRIBE_NEURALSPACE,
     TRANSCRIBE_GEMINI,
     TRANSCRIBE_MAI_15,
+    TRANSCRIBE_MAI_2,
     TRANSCRIBE_GEMINI_35,
     TRANSCRIBE_SCRIBE_V2,
     TRANSCRIBE_XAI_GEMINI,
@@ -1421,6 +1529,7 @@ export {
     TRANSCRIBE_NEURALSPACE,
     TRANSCRIBE_GEMINI,
     TRANSCRIBE_MAI_15,
+    TRANSCRIBE_MAI_2,
     TRANSCRIBE_GEMINI_35,
     TRANSCRIBE_SCRIBE_V2,
     TRANSCRIBE_XAI_GEMINI,

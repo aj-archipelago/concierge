@@ -137,3 +137,24 @@ it("plays audio, renders video, inherits RTL, and has matching locale keys", () 
     ))
         expect(arabic[key]).toBeTruthy();
 });
+
+it("explains a provider rejection from the saved task without showing provider details", () => {
+    useTask.mockReturnValue({
+        data: {
+            status: "failed",
+            statusText:
+                "E005 for https://example.test/file?sig=private-test-value",
+        },
+    });
+    const { container } = render(
+        <AssistantMediaGallery
+            receipts={[
+                { ...receipt, type: "video", model: "replicate-seedance" },
+            ]}
+        />,
+    );
+    expect(
+        screen.getByText(/Seedance's content filter rejected/),
+    ).toBeInTheDocument();
+    expect(container.textContent).not.toContain("private-test-value");
+});

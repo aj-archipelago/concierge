@@ -46,6 +46,8 @@ const getClient = (serverUrl, useBlueGraphQL, options = {}) => {
 
     const wsLink = new GraphQLWsLink(
         createClient({
+            // Keep quiet subscriptions open while the model or a tool is working.
+            keepAlive: 30_000,
             url: graphqlEndpoint
                 .replace("http", "ws")
                 .replace(/\/graphql(-blue)?$/, (match) =>
@@ -186,13 +188,17 @@ const SYS_READ_MEMORY = gql`
         $contextId: String!
         $contextKey: String
         $section: String
+        $entityId: String
     ) {
         sys_read_memory(
+            includeRevision: true
             contextId: $contextId
             contextKey: $contextKey
             section: $section
+            entityId: $entityId
         ) {
             result
+            errors
         }
     }
 `;
@@ -200,17 +206,22 @@ const SYS_READ_MEMORY = gql`
 const SYS_SAVE_MEMORY = gql`
     mutation SysSaveMemory(
         $aiMemory: String!
+        $expectedRevision: String
         $contextId: String!
         $contextKey: String
         $section: String
+        $entityId: String
     ) {
         sys_save_memory(
             aiMemory: $aiMemory
+            expectedRevision: $expectedRevision
             contextId: $contextId
             contextKey: $contextKey
             section: $section
+            entityId: $entityId
         ) {
             result
+            errors
         }
     }
 `;
@@ -555,6 +566,38 @@ const TRANSCRIBE_MAI_15 = gql`
     }
 `;
 
+const TRANSCRIBE_MAI_2 = gql`
+    query TranscribeMai2(
+        $file: String!
+        $text: String
+        $language: String
+        $wordTimestamped: Boolean
+        $maxLineCount: Int
+        $maxLineWidth: Int
+        $maxWordsPerLine: Int
+        $highlightWords: Boolean
+        $responseFormat: String
+        $async: Boolean
+        $contextId: String
+    ) {
+        transcribe_mai_2(
+            file: $file
+            text: $text
+            language: $language
+            wordTimestamped: $wordTimestamped
+            maxLineCount: $maxLineCount
+            maxLineWidth: $maxLineWidth
+            maxWordsPerLine: $maxWordsPerLine
+            highlightWords: $highlightWords
+            responseFormat: $responseFormat
+            async: $async
+            contextId: $contextId
+        ) {
+            result
+        }
+    }
+`;
+
 const TRANSCRIBE_GEMINI_35 = gql`
     query TranscribeGemini35(
         $file: String!
@@ -796,12 +839,14 @@ const SUBMIT_CLIENT_TOOL_RESULT = gql`
     mutation SubmitClientToolResult(
         $requestId: String!
         $toolCallbackId: String!
+        $executionId: String
         $result: String!
         $success: Boolean!
     ) {
         submitClientToolResult(
             requestId: $requestId
             toolCallbackId: $toolCallbackId
+            executionId: $executionId
             result: $result
             success: $success
         )
@@ -812,17 +857,27 @@ const CLIENT_TOOL_HEARTBEAT = gql`
     mutation ClientToolHeartbeat(
         $requestId: String!
         $toolCallbackId: String!
+        $executionId: String
     ) {
         clientToolHeartbeat(
             requestId: $requestId
             toolCallbackId: $toolCallbackId
+            executionId: $executionId
         )
     }
 `;
 
 const INJECT_AGENT_MESSAGE = gql`
-    mutation InjectAgentMessage($requestId: String!, $message: String!) {
-        injectAgentMessage(requestId: $requestId, message: $message)
+    mutation InjectAgentMessage(
+        $requestId: String!
+        $message: String!
+        $messageId: String
+    ) {
+        injectAgentMessage(
+            requestId: $requestId
+            message: $message
+            messageId: $messageId
+        )
     }
 `;
 
@@ -1325,6 +1380,24 @@ const MEDIA_GENERATE = gql`
         $draft: Boolean
         $autoAspectRatio: Boolean
         $webGrounding: Boolean
+        $complexity: String
+        $frameCount: Int
+        $frameDurationMs: Int
+        $svgModel: String
+        $contextWindow: String
+        $keyframePositions: String
+        $multiPrompt: String
+        $videoReferenceType: String
+        $keepOriginalSound: Boolean
+        $characterOrientation: String
+        $textNormalization: Boolean
+        $creativity: Int
+        $grain: Boolean
+        $grainModel: String
+        $grainSize: Int
+        $grainDensity: Int
+        $grainStrength: Int
+        $saturation: Float
         $audioFormat: String
         $sampleRate: Int
         $bitrate: Int
@@ -1426,6 +1499,24 @@ const MEDIA_GENERATE = gql`
             draft: $draft
             autoAspectRatio: $autoAspectRatio
             webGrounding: $webGrounding
+            complexity: $complexity
+            frameCount: $frameCount
+            frameDurationMs: $frameDurationMs
+            svgModel: $svgModel
+            contextWindow: $contextWindow
+            keyframePositions: $keyframePositions
+            multiPrompt: $multiPrompt
+            videoReferenceType: $videoReferenceType
+            keepOriginalSound: $keepOriginalSound
+            characterOrientation: $characterOrientation
+            textNormalization: $textNormalization
+            creativity: $creativity
+            grain: $grain
+            grainModel: $grainModel
+            grainSize: $grainSize
+            grainDensity: $grainDensity
+            grainStrength: $grainStrength
+            saturation: $saturation
             audioFormat: $audioFormat
             sampleRate: $sampleRate
             bitrate: $bitrate
@@ -1677,6 +1768,7 @@ const QUERIES = {
     TRANSCRIBE_NEURALSPACE,
     TRANSCRIBE_GEMINI,
     TRANSCRIBE_MAI_15,
+    TRANSCRIBE_MAI_2,
     TRANSCRIBE_GEMINI_35,
     TRANSCRIBE_SCRIBE_V2,
     TRANSCRIBE_XAI_GEMINI,
@@ -1801,6 +1893,7 @@ export {
     REMOVE_CONTENT,
     JIRA_STORY,
     TRANSCRIBE_MAI_15,
+    TRANSCRIBE_MAI_2,
     TRANSCRIBE_GEMINI_35,
     TRANSCRIBE_SCRIBE_V2,
     TRANSCRIBE_XAI_GEMINI,

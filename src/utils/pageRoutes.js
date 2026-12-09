@@ -1,3 +1,4 @@
+import { PRODUCT_AREAS } from "../content/productHelp";
 // pageRoutes.js
 // Utility to dynamically discover available pages in the Next.js app
 
@@ -8,6 +9,7 @@
  * For dynamic routes (like /chat/[id]), only the base route is included
  */
 export const AVAILABLE_PAGES = [
+    ...PRODUCT_AREAS.map((area) => ({ ...area, dynamic: false })),
     {
         path: "/home",
         name: "Home",
@@ -31,9 +33,21 @@ export const AVAILABLE_PAGES = [
         example: "/chat/507f1f77bcf86cd799439011",
     },
     {
+        path: "/teams/[id]",
+        name: "Team task",
+        nameAr: "مهمة فريق",
+        description:
+            "An existing team's questions, progress, reviewed results and coordinator conversation (requires team ID)",
+        descriptionAr:
+            "أسئلة فريق موجود وتقدمه ونتائجه المراجعة ومحادثة المنسّق (يتطلب معرّف الفريق)",
+        dynamic: true,
+        example: "/teams/507f1f77bcf86cd799439011",
+    },
+    {
         path: "/automations",
-        name: "Automations",
-        description: "Scheduled AI automations and run history",
+        name: "Tasks (legacy link)",
+        description:
+            "Existing task schedules and run history; canonical route is /tasks",
         descriptionAr: "الأتمتات المجدولة وسجل التشغيل",
         dynamic: false,
     },

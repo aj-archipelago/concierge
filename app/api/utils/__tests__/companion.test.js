@@ -1,7 +1,11 @@
 /** @jest-environment node */
 import {
     companionAdmin,
+    companionAssistantAllowed,
+    filterLocalCompanionMcpConfig,
+    isOwnAssistant,
     localMcpConfigForUser,
+    normalizeCompanionPolicy,
     requireCompanionOrigin,
 } from "../companion";
 import { buildMcpAgentConfigForUser } from "../mcp-agent-config";
@@ -148,3 +152,203 @@ describe("browser setup handoff", () => {
         expect(result.deepLink).not.toContain("localhost");
     });
 });
+
+describe("companion assistant approvals (always yours, sometimes others)", () => {
+    const user = { _id: "alice", personalEntityId: "personal-alice" };
+    const personal = { id: "personal-alice", kind: "personal", isOwner: true };
+    const ownColleague = {
+        id: "colleague-mine",
+        kind: "colleague",
+        isOwner: true,
+    };
+    const sharedColleague = {
+        id: "colleague-shared",
+        kind: "colleague",
+        isOwner: false,
+    };
+
+    it("allows personal and owned assistants by default and blocks shared assistants until approved", () => {
+        const defaults = normalizeCompanionPolicy();
+        expect(isOwnAssistant(personal, user)).toBe(true);
+        expect(isOwnAssistant(ownColleague, user)).toBe(true);
+        expect(isOwnAssistant(sharedColleague, user)).toBe(false);
+
+        expect(companionAssistantAllowed(defaults, personal, user)).toBe(true);
+        expect(companionAssistantAllowed(defaults, ownColleague, user)).toBe(
+            true,
+        );
+        expect(companionAssistantAllowed(defaults, sharedColleague, user)).toBe(
+            false,
+        );
+    });
+
+    it("distinguishes an absent policy from an unavailable store for an owned assistant", async () => {
+        const { default: Connection } = await import(
+            "../../models/connector-connection.mjs"
+        );
+        const { readCompanionPolicy } = await import("../companion");
+        const lookup = jest.spyOn(Connection, "findById");
+        const raw = JSON.stringify({
+            local: { type: "local-companion" },
+            remote: { type: "http" },
+        });
+        try {
+            lookup.mockResolvedValue(null);
+            expect(
+                await filterLocalCompanionMcpConfig(raw, user, ownColleague),
+            ).toBe(raw);
+            lookup.mockResolvedValue({
+                settings: { approvedAssistants: { [ownColleague.id]: "deny" } },
+            });
+            expect(
+                JSON.parse(
+                    await filterLocalCompanionMcpConfig(
+                        raw,
+                        user,
+                        ownColleague,
+                    ),
+                ),
+            ).toEqual({ remote: { type: "http" } });
+            lookup.mockRejectedValue(new Error("store offline"));
+            expect(
+                JSON.parse(
+                    await filterLocalCompanionMcpConfig(raw, user, null),
+                ),
+            ).toEqual({ remote: { type: "http" } });
+            await expect(readCompanionPolicy(user)).rejects.toThrow(
+                "store offline",
+            );
+            expect(
+                JSON.parse(
+                    await filterLocalCompanionMcpConfig(
+                        raw,
+                        user,
+                        ownColleague,
+                    ),
+                ),
+            ).toEqual({ remote: { type: "http" } });
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
+    it("honors explicit per-assistant approvals and blocks", () => {
+        const policy = normalizeCompanionPolicy({
+            allowOwnAssistants: true,
+            approvedAssistants: {
+                "colleague-shared": "allow",
+                "colleague-mine": "deny",
+            },
+        });
+        expect(companionAssistantAllowed(policy, sharedColleague, user)).toBe(
+            true,
+        );
+        expect(companionAssistantAllowed(policy, ownColleague, user)).toBe(
+            false,
+        );
+        expect(companionAssistantAllowed(policy, personal, user)).toBe(true);
+    });
+
+    it("strips local-companion servers in filterLocalCompanionMcpConfig for unapproved assistants while preserving remote MCP servers", async () => {
+        const raw = JSON.stringify({
+            remote: { type: "streamable-http", url: "https://mcp.example" },
+            local: {
+                type: "local-companion",
+                token: "scoped-grant",
+                deviceId: "mac",
+                serverId: "local-shell",
+            },
+        });
+
+        const denied = JSON.parse(
+            await filterLocalCompanionMcpConfig(raw, user, sharedColleague, {
+                policy: normalizeCompanionPolicy(),
+            }),
+        );
+        expect(denied.remote).toBeDefined();
+        expect(denied.local).toBeUndefined();
+
+        const approved = JSON.parse(
+            await filterLocalCompanionMcpConfig(raw, user, sharedColleague, {
+                policy: normalizeCompanionPolicy({
+                    approvedAssistants: { "colleague-shared": "allow" },
+                }),
+            }),
+        );
+        expect(approved.remote).toBeDefined();
+        expect(approved.local).toBeDefined();
+    });
+
+    it("returns null when only local-companion servers exist and assistant is not approved", async () => {
+        const raw = JSON.stringify({
+            local: { type: "local-companion", token: "scoped-grant" },
+        });
+        const result = await filterLocalCompanionMcpConfig(
+            raw,
+            user,
+            sharedColleague,
+            { policy: normalizeCompanionPolicy() },
+        );
+        expect(result).toBeNull();
+    });
+
+    it("skips relay calls in localMcpConfigForUser when a shared assistant is not approved", async () => {
+        const originalEnv = process.env;
+        const originalFetch = global.fetch;
+        process.env = {
+            ...originalEnv,
+            CORTEX_COMPANION_RELAY_URL: "https://relay.example",
+            COMPANION_ADMIN_KEY: "server-only-secret",
+            COMPANION_OWNER_NAMESPACE: "concierge-tenant-one",
+        };
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                config: {
+                    local: { type: "local-companion", token: "grant" },
+                },
+            }),
+        });
+        try {
+            expect(
+                await localMcpConfigForUser(user, {
+                    entity: sharedColleague,
+                    policy: normalizeCompanionPolicy(),
+                }),
+            ).toEqual({});
+            expect(global.fetch).not.toHaveBeenCalled();
+
+            const { default: Connection } = await import(
+                "../../models/connector-connection.mjs"
+            );
+            const lookup = jest
+                .spyOn(Connection, "findById")
+                .mockRejectedValue(new Error("store offline"));
+            try {
+                expect(
+                    await localMcpConfigForUser(user, { entity: ownColleague }),
+                ).toEqual({});
+                expect(global.fetch).not.toHaveBeenCalled();
+            } finally {
+                lookup.mockRestore();
+            }
+            const allowed = await localMcpConfigForUser(user, {
+                entity: ownColleague,
+                policy: normalizeCompanionPolicy(),
+            });
+            expect(allowed.local.token).toBe("grant");
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+        } finally {
+            process.env = originalEnv;
+            global.fetch = originalFetch;
+        }
+    });
+});
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

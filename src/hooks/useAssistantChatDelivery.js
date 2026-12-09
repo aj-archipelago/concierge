@@ -20,6 +20,22 @@ export function useAssistantChatDelivery({
 }) {
     const user = useContext(CurrentUserContext);
     const queryClient = useQueryClient();
+    const previousTurn = useRef(null);
+    useEffect(() => {
+        const ended =
+            previousTurn.current?.chatId === chatId &&
+            previousTurn.current.busy &&
+            !busy;
+        previousTurn.current = { chatId, busy };
+        if (enabled && chatId && ended) {
+            queryClient.invalidateQueries({
+                queryKey: ["assistant-teams", user?._id, { chatId }],
+            });
+            queryClient.invalidateQueries({
+                queryKey: ["tasks", "live"],
+            });
+        }
+    }, [busy, chatId, enabled, queryClient, user?._id]);
     const markRead = useMarkNotificationsRead();
     const markReadRef = useRef(markRead.mutateAsync);
     markReadRef.current = markRead.mutateAsync;

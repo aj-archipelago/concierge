@@ -64,6 +64,56 @@ it("creates as the executing colleague even if parameters try to replace the ent
     });
     expect(getAgentToolUser()).toBeUndefined();
 });
+it.each([
+    ["createautomation", { name: "Another task" }],
+    ["runautomation", { idOrSlug: "mine" }],
+    ["updateautomation", { idOrSlug: "mine", enabled: true }],
+    [
+        "updateautomation",
+        { idOrSlug: "mine", schedule: { frequency: "daily" } },
+    ],
+])(
+    "prevents background %s from escaping its workflow budget",
+    async (tool, args) => {
+        const response = await executeColleagueTool({
+            user,
+            entity,
+            tool,
+            args,
+            binding: { taskId: "background-task", turn: 3 },
+        });
+        expect(response.status).toBe(409);
+        expect(list.POST).not.toHaveBeenCalled();
+        expect(run.POST).not.toHaveBeenCalled();
+        expect(detail.PUT).not.toHaveBeenCalled();
+    },
+);
+it("still lets background work pause an existing task", async () => {
+    detail.PUT.mockImplementation(async (request) =>
+        Response.json(await request.json()),
+    );
+    const response = await executeColleagueTool({
+        user,
+        entity,
+        tool: "updateautomation",
+        args: { idOrSlug: "mine", enabled: false },
+        binding: { taskId: "background-task" },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ enabled: false });
+});
+it("keeps foreground scheduling available", async () => {
+    run.POST.mockResolvedValue(Response.json({ success: true }));
+    const response = await executeColleagueTool({
+        user,
+        entity,
+        tool: "runautomation",
+        args: { idOrSlug: "mine" },
+        binding: { taskId: "chat-anchor", anchor: true, chatId: "chat" },
+    });
+    expect(response.status).toBe(200);
+    expect(run.POST).toHaveBeenCalledTimes(1);
+});
 it("lists only assigned tasks and rejects another colleague task before reading or running it", async () => {
     expect(
         (await (await call("listautomations")).json()).automations.map(
@@ -167,4 +217,19 @@ it.each([
     });
     expect(response.status).toBe(400);
     expect(publishColleagueMessage).not.toHaveBeenCalled();
+});
+
+it("forwards autoDelegate updates through UpdateColleagueSettings", async () => {
+    PATCH.mockResolvedValueOnce(
+        Response.json({ id: "personal", autoDelegate: false }),
+    );
+    await executeColleagueTool({
+        user,
+        entity: { id: "personal" },
+        tool: "updatecolleaguesettings",
+        args: { autoDelegate: false, ignored: "nope" },
+    });
+    const [req, ctx] = PATCH.mock.calls[0];
+    expect(await req.json()).toEqual({ autoDelegate: false });
+    expect(ctx).toEqual({ params: { id: "personal" } });
 });

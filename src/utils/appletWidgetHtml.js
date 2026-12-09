@@ -55,7 +55,7 @@ export async function saveAppletWidgetHtml(appletId, widgetHtml, t) {
     if (!res.ok) {
         if (res.status === 403) {
             throw new Error(
-                t("Only the applet owner can change its widget version."),
+                t("You no longer have permission to edit this app."),
             );
         }
         throw new Error(body?.error || t("Failed to save applet"));

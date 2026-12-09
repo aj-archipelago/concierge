@@ -1,3 +1,4 @@
+import { recordRouteFailure } from "../utils/route-failure.mjs";
 import { enrichAssistantTasks } from "../utils/assistant-progress.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../utils/auth";
@@ -96,7 +97,12 @@ export async function GET(request) {
             activeTaskCount,
         });
     } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return recordRouteFailure(
+            NextResponse.json({ error: error.message }, { status: 500 }),
+            request,
+            "/api/inbox",
+            error,
+        );
     }
 }
 

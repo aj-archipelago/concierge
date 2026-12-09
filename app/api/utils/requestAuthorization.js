@@ -1,4 +1,5 @@
 import authConfig from "../../../config/index";
+import { isLocalDevelopmentAuthEnabled } from "./local-development-auth.js";
 import {
     getEntraPrincipalLogContext,
     isTenantAuthorized,
@@ -26,7 +27,7 @@ const logUnauthorizedEntraRequest = (
 };
 
 const hasLocalAuthCookie = (request) => {
-    if (process.env.NODE_ENV === "production") {
+    if (!isLocalDevelopmentAuthEnabled()) {
         return false;
     }
 
