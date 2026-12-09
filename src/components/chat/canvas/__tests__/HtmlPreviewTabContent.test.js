@@ -408,6 +408,22 @@ describe("HtmlPreviewTabContent", () => {
         jest.restoreAllMocks();
     });
 
+    it("previews standalone HTML without looking up an example applet ID", () => {
+        const htmlContent =
+            '<html><head><meta name="applet-id" content="YOUR_APPLET_MONGO_ID"></head><body>Draft</body></html>';
+        renderComponent({
+            initialContent: { htmlContent, appletId: "YOUR_APPLET_MONGO_ID" },
+        });
+        expect(
+            global.fetch.mock.calls.some(([url]) =>
+                String(url).includes("/api/canvas-applets/"),
+            ),
+        ).toBe(false);
+        expect(screen.getAllByTestId("output-sandbox").length).toBeGreaterThan(
+            0,
+        );
+    });
+
     it("renders the preview through OutputSandbox with the active theme", () => {
         global.fetch.mockResolvedValue({ ok: false });
 
@@ -505,6 +521,43 @@ describe("HtmlPreviewTabContent", () => {
             );
         });
         expect(screen.getByTitle("Preview")).toBe(visibleFrame);
+    });
+
+    it("applies document styling edits to an already loaded streaming preview", async () => {
+        jest.useFakeTimers();
+        global.fetch.mockResolvedValue({ ok: false });
+        const props = { tabId: "tab-1", isActive: true };
+        const { rerender } = render(
+            <HtmlPreviewTabContent
+                {...props}
+                initialContent={{
+                    htmlContent:
+                        '<html class="paper"><head></head><body class="first">Report</body></html>',
+                    htmlStatus: "generating",
+                    title: "Preview",
+                }}
+            />,
+        );
+        const iframe = screen.getByTitle("Preview");
+        expect(iframe.contentDocument.body.className).toBe("first");
+        rerender(
+            <HtmlPreviewTabContent
+                {...props}
+                initialContent={{
+                    htmlContent:
+                        '<html class="ink"><head></head><body class="second">Report</body></html>',
+                    htmlStatus: "generating",
+                    title: "Preview",
+                }}
+            />,
+        );
+        await act(async () => {
+            jest.advanceTimersByTime(2500);
+        });
+        await waitFor(() =>
+            expect(iframe.contentDocument.body.className).toBe("second"),
+        );
+        expect(iframe.contentDocument.documentElement.className).toBe("ink");
     });
 
     it("patches streamed applet bodies with scripts without rewriting the iframe", async () => {
@@ -703,7 +756,7 @@ describe("HtmlPreviewTabContent", () => {
         expect(screen.getByTitle("Preview")).toBe(visibleFrame);
     });
 
-    it("keeps a blocking blurred generation overlay over streamed generated HTML", () => {
+    it("renders the shared AppletCreationStudio inside the blocking overlay while streaming initial HTML", () => {
         global.fetch.mockResolvedValue({ ok: false });
 
         render(
@@ -712,6 +765,8 @@ describe("HtmlPreviewTabContent", () => {
                 initialContent={{
                     htmlContent: HTML_CONTENT,
                     htmlStatus: "generating",
+                    htmlPrompt: "A luminous starfield explorer",
+                    htmlStage: "generating",
                     title: "Preview",
                 }}
                 isActive={true}
@@ -724,6 +779,13 @@ describe("HtmlPreviewTabContent", () => {
             "pointer-events-auto",
             "backdrop-blur-[1px]",
         );
+        expect(
+            screen.getByTestId("applet-creation-studio"),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText("A luminous starfield explorer"),
+        ).toBeInTheDocument();
+        expect(screen.getByText("Live build stream")).toBeInTheDocument();
     });
 
     it("shows an error state when applet generation fails", () => {
@@ -776,8 +838,9 @@ describe("HtmlPreviewTabContent", () => {
             screen.queryByTestId("tab-content-loader"),
         ).not.toBeInTheDocument();
         expect(
-            screen.getAllByText("Generating applet...").length,
-        ).toBeGreaterThan(0);
+            screen.getByTestId("applet-creation-studio"),
+        ).toBeInTheDocument();
+        expect(screen.getByText("Designing your app...")).toBeInTheDocument();
     });
 
     it("opens and closes a full screen preview overlay", async () => {
@@ -1494,7 +1557,9 @@ describe("HtmlPreviewTabContent", () => {
         expect(
             screen.getByTestId("applet-canvas-more-actions"),
         ).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Save" })).toHaveClass("w-8");
+        expect(screen.getByRole("button", { name: "Save widget" })).toHaveClass(
+            "w-10",
+        );
     });
 
     describe("Publish actions", () => {

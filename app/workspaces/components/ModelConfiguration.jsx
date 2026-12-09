@@ -28,9 +28,9 @@ export default function ModelConfiguration({
     const selectedModel = chatModels?.find((model) => model.modelId === llm);
     const reasoningEffortLevels =
         getReasoningEffortLevelsForModel(selectedModel);
-    const hasModelReasoningRestriction =
-        Array.isArray(selectedModel?.supportedReasoningEfforts) &&
-        selectedModel.supportedReasoningEfforts.length > 0;
+    const hasModelReasoningRestriction = Array.isArray(
+        selectedModel?.supportedReasoningEfforts,
+    );
     const displayedReasoningEffort = hasModelReasoningRestriction
         ? normalizeReasoningEffortForModel(selectedModel, reasoningEffort)
         : reasoningEffort;
@@ -59,7 +59,15 @@ export default function ModelConfiguration({
             <div>
                 <LLMSelector
                     value={llm}
-                    onChange={setLLM}
+                    onChange={(nextId) => {
+                        const effort = chatModels?.find(
+                            (model) => model.modelId === nextId,
+                        )?.defaultReasoningEffort;
+                        if (agentMode && nextId !== llm && effort) {
+                            setReasoningEffort(effort);
+                        }
+                        setLLM(nextId);
+                    }}
                     defaultModelIdentifier={defaultModelIdentifier}
                     disabled={disabled}
                 />
@@ -96,7 +104,7 @@ export default function ModelConfiguration({
                         {t("Agent Mode")}
                     </label>
                 </div>
-                {agentMode && (
+                {agentMode && reasoningEffortLevels.length > 0 && (
                     <div className="flex items-center gap-2">
                         <label className="text-sm text-gray-700 dark:text-gray-300">
                             {t("Reasoning")}

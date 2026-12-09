@@ -86,7 +86,7 @@ export default function TeamPage({ teamId }) {
         >
             <PageHeader title={team?.title || t("teams.title")}>
                 <HeaderAction
-                    href="/colleagues?view=tasks"
+                    href="/tasks"
                     icon={ListTodo}
                     label={t("teams.allTasks")}
                 />
@@ -570,7 +570,7 @@ export default function TeamPage({ teamId }) {
                         </aside>
                     </div>
                     <TeamJobControls team={team} />
-                    <Link href="/colleagues?view=tasks" className={action}>
+                    <Link href="/tasks" className={action}>
                         <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
                         {t("teams.allTasks")}
                     </Link>

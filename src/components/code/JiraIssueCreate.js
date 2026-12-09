@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import CreateStorySection from "./CreateStorySection";
 import { useTranslation } from "react-i18next";
 
-export default function JiraIssueCreate({ clientSecret }) {
+export default function JiraIssueCreate() {
     const [tickets, setTickets] = useState([]);
     const [token, setToken] = useState(null);
     const router = useRouter();
@@ -50,7 +50,6 @@ export default function JiraIssueCreate({ clientSecret }) {
                     onTokenChange={(t) => {
                         setToken(t);
                     }}
-                    clientSecret={clientSecret}
                 />
             </div>
             <h4 className="font-semibold mb-4">

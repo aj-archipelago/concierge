@@ -60,9 +60,38 @@ export async function resolveChatEntitySelection({
     requestedEntityId,
     persistedEntityId,
     getEntitiesQuery,
+    loadEntity,
 }) {
     const personalEntityId = normalizeEntityId(currentUser?.personalEntityId);
     const originalPersisted = normalizeEntityId(persistedEntityId);
+
+    const directCandidate =
+        normalizeEntityId(requestedEntityId) ||
+        originalPersisted ||
+        personalEntityId;
+    // Durable targets need one fresh, authoritative access check, not a directory
+    // lookup followed by that same check again. Keep legacy/default repair below.
+    if (
+        loadEntity &&
+        directCandidate &&
+        (directCandidate === personalEntityId ||
+            directCandidate.startsWith("colleague-"))
+    ) {
+        try {
+            await loadEntity(directCandidate);
+            return {
+                entityId: directCandidate,
+                persistedEntityId: directCandidate,
+                repaired: directCandidate !== originalPersisted,
+            };
+        } catch (error) {
+            if (
+                directCandidate.startsWith("colleague-") ||
+                error.status !== 404
+            )
+                throw error;
+        }
+    }
 
     let entities = [];
     if (currentUser?.contextId && getEntitiesQuery) {

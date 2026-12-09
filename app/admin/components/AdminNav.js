@@ -18,6 +18,7 @@ export default function AdminNav() {
     const { t } = useTranslation();
     const { direction } = useContext(LanguageContext);
     const navigation = [
+        ["connector_admin_title", "/admin/connectors"],
         ["Queues", "/admin/queues"],
         ["Users", "/admin/users"],
         ["Feedback", "/admin/feedback"],

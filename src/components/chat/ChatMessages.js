@@ -11,6 +11,7 @@ import { CurrentUserContext } from "../../App.js";
 import MessageInput from "./MessageInput";
 import MessageList from "./MessageList";
 import ChatTopMenu from "./ChatTopMenu";
+import ChatFileReviewBanner from "./ChatFileReviewBanner";
 import { useAssistantChatDelivery } from "../../hooks/useAssistantChatDelivery";
 
 const ChatMessages = React.memo(
@@ -147,6 +148,9 @@ const ChatMessages = React.memo(
                     />
                 </div>
                 <div className="flex-shrink-0">
+                    {!viewingReadOnlyChat && chatId && (
+                        <ChatFileReviewBanner chatId={chatId} />
+                    )}
                     <MessageInput
                         ref={messageInputRef}
                         chatId={chatId}

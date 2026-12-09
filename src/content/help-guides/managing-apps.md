@@ -35,6 +35,7 @@ Concierge supports applets, built-in tools, and connected services that extend i
 - Click the floating check button to leave edit mode
 - **New Chat**, **Home**, **Tasks**, **Files**, and **Chats** stay fixed at the top; **Chats** lists recent conversations inline; its chevron collapses the list to free space for apps — click the **Chats** header for full history
 - Other installed apps and applets appear under **Apps** and can be reordered in edit mode; click the **Apps** header row to open your applets library
+- Saved sidebar items, including **Transcribe**, appear when you open or reload Concierge. The **Add** picker only lists items you have not already added.
 - Installed applets open the published version when one exists, otherwise the latest saved version, otherwise the current Draft
 
 ### Connecting Services

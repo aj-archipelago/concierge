@@ -1,4 +1,5 @@
 "use client";
+import { assistantLabel } from "../../utils/taskDesk";
 import { useState, useEffect, useContext, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { CurrentUserContext } from "../../App";
@@ -40,15 +41,21 @@ export default function ColleagueSelect({ value, onChange, disabled = false }) {
             <label htmlFor={selectId} className="block">
                 {t("colleagues.assignedTo")}
             </label>
-            <input
-                type="search"
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                aria-label={t("assistantDirectory.search")}
-                placeholder={t("assistantDirectory.search")}
-                disabled={disabled}
-                className="min-h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-            />
+            {(colleagues.length > 8 ||
+                text ||
+                query ||
+                offset > 0 ||
+                page?.nextOffset != null) && (
+                <input
+                    type="search"
+                    value={text}
+                    onChange={(event) => setText(event.target.value)}
+                    aria-label={t("assistantDirectory.search")}
+                    placeholder={t("assistantDirectory.search")}
+                    disabled={disabled}
+                    className="min-h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                />
+            )}
             <select
                 id={selectId}
                 value={value || personalId}
@@ -57,7 +64,9 @@ export default function ColleagueSelect({ value, onChange, disabled = false }) {
                 className="min-h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
             >
                 <option value={personalId}>
-                    {personalName || t("colleagues.personalAssistant")}
+                    {personalName
+                        ? `${personalName} · ${t("taskDesk.yourAssistant")}`
+                        : t("taskDesk.yourAssistant")}
                 </option>
                 {colleagues
                     .filter(
@@ -67,7 +76,7 @@ export default function ColleagueSelect({ value, onChange, disabled = false }) {
                     )
                     .map((c) => (
                         <option key={c.id} value={c.id}>
-                            {c.name}
+                            {assistantLabel(c, t)}
                             {c.status === "paused"
                                 ? ` (${t("colleagues.paused")})`
                                 : ""}

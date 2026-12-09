@@ -1,5 +1,5 @@
-import Share from "../../models/share.js";
 /** @jest-environment node */
+import Share from "../../models/share.js";
 import {
     publishColleagueMessage,
     getColleagueChat,

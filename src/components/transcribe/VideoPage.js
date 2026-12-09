@@ -38,6 +38,7 @@ import {
     PlusCircleIcon,
     PlusIcon,
     RefreshCwIcon,
+    Sparkles,
     TextIcon,
     TrashIcon,
     VideoIcon,
@@ -1092,7 +1093,7 @@ function VideoInformationBox({
     );
 }
 
-function VideoPage() {
+function VideoPage({ onTryNewExperience }) {
     const [transcripts, setTranscripts] = useState([]);
     const transcriptsRef = useRef(transcripts);
     const activeTranscriptRef = useRef(0);
@@ -1884,6 +1885,7 @@ function VideoPage() {
     if (!videoInformation && !transcripts?.length) {
         return (
             <InitialView
+                onTryNewExperience={onTryNewExperience}
                 setAddTrackDialogOpen={setAddTrackDialogOpen}
                 setSelectedTab={setSelectedTab}
                 addTrackDialogOpen={addTrackDialogOpen}
@@ -1910,6 +1912,14 @@ function VideoPage() {
         <TranscribeErrorBoundary>
             <div>
                 <PageHeader title={t("Transcription and translation")}>
+                    {onTryNewExperience ? (
+                        <HeaderAction
+                            icon={Sparkles}
+                            label={t("Try new experience")}
+                            variant="ghost"
+                            onClick={onTryNewExperience}
+                        />
+                    ) : null}
                     <HeaderAction
                         icon={RefreshCwIcon}
                         label={t("Start over")}

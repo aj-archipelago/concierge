@@ -1,4 +1,5 @@
 const APPLET_RUNTIME_PATH_PATTERNS = [
+    /^\/applets\/[^/]+\/preview\/?$/,
     /^\/apps\/private\/[^/]+\/?$/,
     /^\/apps\/[^/]+\/?$/,
     /^\/published\/applets\/[^/]+\/?$/,

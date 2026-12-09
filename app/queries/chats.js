@@ -8,6 +8,7 @@ import {
 import axios from "../utils/axios-client";
 import { isValidObjectId } from "../../src/utils/helper.js";
 import { hasActiveStream } from "../../src/hooks/useStreamingMessages";
+import { clearWindowPinnedChatId } from "../../src/utils/windowChatBinding";
 import {
     DEFAULT_PAGE_SIZE,
     DEFAULT_CHAT_MESSAGES_LIMIT,
@@ -848,6 +849,7 @@ export function useDeleteChat() {
             if (String(updatedUserChatInfo.activeChatId || "") === targetId) {
                 updatedUserChatInfo.activeChatId = nextActiveId;
             }
+            clearWindowPinnedChatId(targetId);
 
             queryClient.setQueryData(["activeChats"], updatedActiveChats);
             queryClient.setQueryData(["userChatInfo"], updatedUserChatInfo);
@@ -1014,7 +1016,7 @@ export function useGetUserChatInfo() {
     });
 }
 
-export function useGetActiveChatId() {
+export function useGetActiveChatId({ enabled = true } = {}) {
     // Use `select` so React Query only triggers a re-render when
     // activeChatId actually changes, not on every userChatInfo refetch.
     const { data: activeChatId } = useQuery({
@@ -1022,6 +1024,7 @@ export function useGetActiveChatId() {
         queryFn: userChatInfoQueryFn,
         select: (data) => data?.activeChatId,
         staleTime: 1000 * 60 * 5,
+        enabled,
     });
     return activeChatId;
 }
@@ -1100,8 +1103,9 @@ export function useGetChatById(
 }
 
 export function useGetActiveChat(options = {}) {
-    const activeChatId = useGetActiveChatId();
-    return useGetChatById(activeChatId, options);
+    const { enabled = true, ...chatOptions } = options;
+    const activeChatId = useGetActiveChatId({ enabled });
+    return useGetChatById(enabled ? activeChatId : null, chatOptions);
 }
 
 const normalizeActiveChatIdInput = (input) =>
@@ -1241,7 +1245,7 @@ export function useUpdateChat() {
                     ...chatFieldUpdates,
                     messages: nextMessages,
                 });
-            } else if (appendMessage) {
+            } else if (appendMessage && !updateData.stopSubscriptionId) {
                 expectedChatData = normalizeChatForCache(previousChat, {
                     ...previousChat,
                     ...chatFieldUpdates,
@@ -1345,15 +1349,15 @@ export function useUpdateActiveChat() {
     return {
         ...updateChatMutation,
         mutateAsync: async (updateData) => {
-            const activeChatId = queryClient.getQueryData([
-                "userChatInfo",
-            ])?.activeChatId;
+            const activeChatId =
+                updateData?.chatId ||
+                queryClient.getQueryData(["userChatInfo"])?.activeChatId;
             if (!activeChatId || !updateData) {
                 throw new Error("activeChatId and updateData are required");
             }
             return updateChatMutation.mutateAsync({
-                chatId: activeChatId,
                 ...updateData,
+                chatId: activeChatId,
             });
         },
     };

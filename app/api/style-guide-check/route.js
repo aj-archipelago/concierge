@@ -16,6 +16,11 @@ export async function POST(req, res) {
     const { text, llmId, files, agentMode, reasoningEffort } = body;
 
     const user = await getCurrentUser();
+    if (!user?._id)
+        return Response.json(
+            { message: "Authentication required" },
+            { status: 401 },
+        );
 
     const { getWorkspacePromptQuery, getWorkspaceAgentQuery } = QUERIES;
 
@@ -135,6 +140,7 @@ Provide only the corrected text without any titles, explanations or comments abo
         variables.chatHistory = chatHistory;
 
         const fileAccessPlan = buildFileAccessPlan({
+            workspaceWritable: false,
             workspaceId: STYLE_GUIDE_CONTEXT_ID,
             userContextId,
             userContextKey: user?.contextKey || null,
@@ -164,11 +170,6 @@ Provide only the corrected text without any titles, explanations or comments abo
                 variables.reasoningEffort = useReasoningEffort;
             }
         }
-
-        console.log(
-            "Style guide check variables",
-            JSON.stringify(variables, null, 2),
-        );
 
         const response = await getClient().query({
             query,

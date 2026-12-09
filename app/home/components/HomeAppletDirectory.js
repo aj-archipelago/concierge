@@ -1,4 +1,9 @@
 "use client";
+import {
+    getAutomationReport,
+    getAutomationReportUpdatedAt,
+    getAutomationRefreshNotice,
+} from "../../../src/utils/homeAutomationReport";
 
 import PageHeader from "../../../src/layout/PageHeader";
 import { HeaderAction } from "../../../src/layout/HeaderControls";
@@ -70,6 +75,7 @@ import {
     launchAppletGeneration,
 } from "@/src/utils/appletGeneration";
 import GenerateHtmlDialog from "@/src/components/chat/canvas/GenerateHtmlDialog";
+import AppletCreationStudio from "@/src/components/applets/AppletCreationStudio";
 import { useAddChat } from "../../queries/chats";
 import { useCurrentUser } from "../../queries/users";
 import { Input } from "@/components/ui/input";
@@ -91,7 +97,8 @@ import CreateAutomationDialog from "@/src/components/automations/CreateAutomatio
 import HomeFullscreenDialog from "./HomeFullscreenDialog";
 import HomeAddDialog from "./HomeAddDialog";
 import HomeAppletWidget, { HomeAppletViewer } from "./HomeAppletWidget";
-import HomeModifyAppletDialog from "./HomeModifyAppletDialog";
+import AppletDiscussionRedirect from "@/src/components/apps/AppletDiscussionRedirect";
+import { canDiscussApplet } from "@/src/components/apps/AppletDiscussionAction";
 import useHomeViewNavigation from "./useHomeViewNavigation";
 import { generateAppletHtmlFromPrompt } from "./generateAppletHtml";
 
@@ -546,9 +553,7 @@ function getAutomationId(block) {
 
 function getBlockUpdatedAt(block) {
     if (isAutomationBlock(block)) {
-        return (
-            block?.automationRun?.completedAt || block?.automationRun?.createdAt
-        );
+        return getAutomationReportUpdatedAt(block);
     }
     return block?.updatedAt;
 }
@@ -566,7 +571,7 @@ function getDigestPreview(block, t) {
         if (block.automationMissing) {
             return t("This task is no longer available.");
         }
-        const run = block.automationRun;
+        const run = getAutomationReport(block) || block.automationRun;
         if (!run)
             return t("No report yet. It will appear here after the task runs.");
         if (run.status === "pending" || run.status === "in_progress") {
@@ -593,15 +598,33 @@ function canOpenBlockFullscreen(block) {
     return Boolean(
         (isAutomationBlock(block) &&
             getAutomationId(block) &&
-            block?.automationRun) ||
+            (getAutomationReport(block) || block?.automationRun)) ||
             (!isAutomationBlock(block) && block?.content),
     );
 }
 
-function HomeWidgetDialogShell({ title, onClose, children }) {
+function HomeWidgetDialogShell({
+    title,
+    onClose,
+    preventDismiss = false,
+    children,
+}) {
+    const bodyRef = useRef(null);
+    useEffect(() => {
+        if (preventDismiss && bodyRef.current) {
+            bodyRef.current.scrollTop = 0;
+        }
+    }, [preventDismiss]);
     return (
-        <HomeFullscreenDialog compact title={title} onClose={onClose}>
-            <div className="overflow-y-auto p-4">{children}</div>
+        <HomeFullscreenDialog
+            compact
+            title={title}
+            onClose={onClose}
+            preventDismiss={preventDismiss}
+        >
+            <div ref={bodyRef} className="overflow-y-auto p-4">
+                {children}
+            </div>
         </HomeFullscreenDialog>
     );
 }
@@ -1571,6 +1594,8 @@ export default function HomeAppletDirectory({
 
             const appletMeta = {
                 appletId,
+                canEdit:
+                    created.isOwner === true || created.shareRole === "editor",
                 name: created.name || appletName,
                 slug: created.slug,
                 description: created.description,
@@ -1824,7 +1849,12 @@ export default function HomeAppletDirectory({
                 )}
 
             {modifyingApplet?.type === "applet" ? (
-                <HomeModifyAppletDialog
+                <AppletDiscussionRedirect
+                    key={
+                        modifyingApplet.applet?.appletId ||
+                        modifyingApplet.appletId ||
+                        modifyingApplet.applet?._id
+                    }
                     applet={
                         modifyingApplet.applet || {
                             appletId: modifyingApplet.appletId,
@@ -2016,15 +2046,15 @@ function HomeTileMenu({
                     >
                         {resizeLabel}
                     </HomeMenuItem>
-                    {isApplet ? (
+                    {isApplet && canDiscussApplet(item.applet) ? (
                         <HomeMenuItem
                             onClick={() => onModify?.(item)}
                             icon={Sparkles}
                             testId="home-tile-menu-modify"
                         >
-                            {t("Edit")}
+                            {t("Discuss with agent")}
                         </HomeMenuItem>
-                    ) : (
+                    ) : !isApplet ? (
                         <HomeMenuItem
                             onClick={() => onEdit?.(item)}
                             icon={Pencil}
@@ -2032,7 +2062,7 @@ function HomeTileMenu({
                         >
                             {t("Edit")}
                         </HomeMenuItem>
-                    )}
+                    ) : null}
                     {onRefresh && (
                         <HomeMenuItem
                             onClick={onRefresh}
@@ -2396,14 +2426,35 @@ function HomeGroupAddMenu({
 
 function HomeCustomAppletDialog({ onClose, t }) {
     const router = useRouter();
+    const { language } = useContext(LanguageContext);
     const [prompt, setPrompt] = useState("");
     const [status, setStatus] = useState("idle"); // "idle" | "generating" | "saving" | "error"
+    const [stage, setStage] = useState(null); // "planning" | "generating" | "reviewing" | "saving"
+    const [buildPlan, setBuildPlan] = useState("");
+    const [streamedCode, setStreamedCode] = useState("");
+    const [elapsedSeconds, setElapsedSeconds] = useState(0);
     const [error, setError] = useState(null);
+    const [isClarification, setIsClarification] = useState(false);
+    const [alternatives, setAlternatives] = useState([]);
     const [existingApplets, setExistingApplets] = useState([]);
     const [isLoadingApplets, setIsLoadingApplets] = useState(true);
     const [isSettingHome, setIsSettingHome] = useState(null);
     const [suggestions, setSuggestions] = useState([]);
     const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(true);
+    const generateAbortRef = useRef(null);
+
+    const isBusy = status === "generating" || status === "saving";
+
+    useEffect(() => {
+        if (!isBusy) return undefined;
+        setElapsedSeconds(0);
+        const id = setInterval(() => {
+            setElapsedSeconds((prev) => prev + 1);
+        }, 1000);
+        return () => clearInterval(id);
+    }, [isBusy]);
+
+    useEffect(() => () => generateAbortRef.current?.abort(), []);
 
     useEffect(() => {
         const ac = new AbortController();
@@ -2451,7 +2502,10 @@ function HomeCustomAppletDialog({ onClose, t }) {
             .catch(() => {})
             .finally(() => setIsLoadingApplets(false));
 
-        fetch("/api/home-page-suggestions", { signal })
+        fetch(
+            `/api/home-page-suggestions?language=${encodeURIComponent(language || "en")}`,
+            { signal },
+        )
             .then((res) => (res.ok ? res.json() : { suggestions: [] }))
             .then((data) => setSuggestions(data.suggestions || []))
             .catch(() => {})
@@ -2487,15 +2541,48 @@ function HomeCustomAppletDialog({ onClose, t }) {
         }
     };
 
-    const handleGenerate = async () => {
-        if (!prompt.trim()) return;
+    const handleCancelGenerate = () => {
+        generateAbortRef.current?.abort();
+        generateAbortRef.current = null;
+        setStatus("idle");
+        setStage(null);
+        setBuildPlan("");
+        setStreamedCode("");
+    };
+
+    const handleCloseDialog = () => {
+        generateAbortRef.current?.abort();
+        generateAbortRef.current = null;
+        onClose();
+    };
+
+    const handleGenerate = async ({
+        overridePrompt,
+        skipClarification = false,
+    } = {}) => {
+        const activePrompt = (overridePrompt ?? prompt).trim();
+        if (!activePrompt) return;
+        generateAbortRef.current?.abort();
+        const controller = new AbortController();
+        generateAbortRef.current = controller;
         setStatus("generating");
+        setStage("planning");
+        setBuildPlan("");
+        setStreamedCode("");
         setError(null);
+        setIsClarification(false);
+        setAlternatives([]);
         try {
             const genRes = await fetch("/api/generate-applet", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ prompt: prompt.trim() }),
+                signal: controller.signal,
+                body: JSON.stringify({
+                    prompt: activePrompt,
+                    purpose: "home-page",
+                    language,
+                    ...(skipClarification ? { skipClarification: true } : {}),
+                }),
             });
             if (!genRes.ok || !genRes.body)
                 throw new Error(t("Generation failed"));
@@ -2504,7 +2591,6 @@ function HomeCustomAppletDialog({ onClose, t }) {
             const decoder = new TextDecoder();
             let buffer = "";
             let finalHtml = null;
-            let accumulated = "";
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -2524,29 +2610,50 @@ function HomeCustomAppletDialog({ onClose, t }) {
                         continue;
                     }
                     const { event, data } = payload || {};
-                    if (event === "data" && data?.chunk) {
-                        accumulated += data.chunk;
+                    if (event === "status" && data?.stage) {
+                        setStage(data.stage);
+                        if (typeof data.plan === "string" && data.plan.trim()) {
+                            setBuildPlan(data.plan.trim());
+                        }
+                    } else if (
+                        event === "data" &&
+                        typeof data?.chunk === "string"
+                    ) {
+                        setStage((prev) =>
+                            prev === "planning" ? "generating" : prev,
+                        );
+                        setStreamedCode((prev) => prev + data.chunk);
                     } else if (event === "complete" && data?.html) {
                         finalHtml = data.html;
                     } else if (event === "error") {
+                        if (data?.code === "HOME_PAGE_NEEDS_INPUT") {
+                            setIsClarification(true);
+                            setAlternatives(data.alternatives || []);
+                        }
                         throw new Error(
-                            data?.error || t("Applet generation failed"),
+                            data?.code === "HOME_PAGE_REVIEW_FAILED"
+                                ? t(
+                                      "We couldn't verify this home page. Please try again.",
+                                  )
+                                : data?.error || t("Applet generation failed"),
                         );
                     }
                 }
             }
 
-            const html = finalHtml || accumulated.trim();
+            const html = finalHtml?.trim();
             if (!html)
                 throw new Error(
                     t("Couldn't create this app. Please try again."),
                 );
 
             setStatus("saving");
-            const name = prompt.trim().split(/\s+/).slice(0, 5).join(" ");
+            setStage("saving");
+            const name = activePrompt.split(/\s+/).slice(0, 5).join(" ");
             const createRes = await fetch("/api/canvas-applets", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
                 body: JSON.stringify({ name, html }),
             });
             if (!createRes.ok)
@@ -2556,152 +2663,240 @@ function HomeCustomAppletDialog({ onClose, t }) {
 
             await applyHomeApplet(created._id);
         } catch (err) {
+            if (err?.name === "AbortError") {
+                setStatus("idle");
+                setStage(null);
+                return;
+            }
             setStatus("error");
+            setStage(null);
             setError(err.message || t("Something went wrong"));
+        } finally {
+            if (generateAbortRef.current === controller) {
+                generateAbortRef.current = null;
+            }
         }
     };
-
-    const isBusy = status === "generating" || status === "saving";
 
     return (
         <HomeWidgetDialogShell
             title={t("Create a custom home page")}
             titleId="home-custom-applet-dialog"
-            onClose={onClose}
+            onClose={handleCloseDialog}
+            preventDismiss={isBusy}
             t={t}
         >
-            <div className="space-y-6">
-                <div className="space-y-3">
-                    <p className="text-sm text-gray-500 dark:text-gray-400">
-                        {t(
-                            "Describe what you want on your home page and we'll build it for you.",
-                        )}
-                    </p>
-                    {isLoadingSuggestions ? (
-                        <div className="flex items-center gap-2 text-sm text-gray-400 dark:text-gray-500">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {t("Loading suggestions...")}
-                        </div>
-                    ) : suggestions.length > 0 ? (
-                        <div className="grid grid-cols-2 gap-2">
-                            {suggestions.map((suggestion) => (
-                                <button
-                                    key={suggestion}
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => setPrompt(suggestion)}
-                                    className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-left text-xs text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-100 disabled:pointer-events-none disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:border-sky-700 dark:hover:bg-sky-900/40"
-                                >
-                                    <Sparkles className="h-3 w-3 shrink-0" />
-                                    <span>{suggestion}</span>
-                                </button>
-                            ))}
-                        </div>
-                    ) : null}
-                    <textarea
-                        value={prompt}
-                        onChange={(e) => setPrompt(e.target.value)}
-                        placeholder={t(
-                            "e.g., A dashboard with my schedule, latest news headlines, and weather",
-                        )}
-                        rows={3}
-                        disabled={isBusy}
-                        dir="auto"
-                        className="w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:border-sky-400 focus:ring-2 focus:ring-sky-400 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 dark:placeholder-gray-500 dark:focus:border-sky-500 dark:focus:ring-sky-500"
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" && e.ctrlKey) {
-                                e.preventDefault();
-                                handleGenerate();
-                            }
-                        }}
-                    />
-                    {error && (
-                        <p className="text-sm text-red-600 dark:text-red-400">
-                            {error}
-                        </p>
-                    )}
-                    <div className="flex justify-end">
-                        <button
-                            type="button"
-                            disabled={!prompt.trim() || isBusy}
-                            onClick={handleGenerate}
-                            className="flex items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                            {status === "generating" ? (
-                                <>
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                    {t("Generating...")}
-                                </>
-                            ) : status === "saving" ? (
-                                <>
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                    {t("Saving...")}
-                                </>
-                            ) : (
-                                <>
-                                    <Sparkles className="h-4 w-4" />
-                                    {t("Generate & Set as Home")}
-                                </>
+            {isBusy ? (
+                <AppletCreationStudio
+                    variant="home"
+                    prompt={prompt}
+                    stage={stage || "planning"}
+                    plan={buildPlan}
+                    streamedCode={streamedCode}
+                    elapsedSeconds={elapsedSeconds}
+                    onCancel={handleCancelGenerate}
+                    t={t}
+                />
+            ) : (
+                <div className="space-y-6">
+                    <div className="space-y-3">
+                        <p className="text-sm text-gray-500 dark:text-gray-400">
+                            {t(
+                                "Describe anything you can imagine for your home page — a visual world, a personal studio, or a custom launcher — and we'll craft it for you.",
                             )}
-                        </button>
-                    </div>
-                </div>
-
-                {/* Only surface the "existing applet" picker when the user
-                    actually has applets (or we're still loading them). */}
-                {(isLoadingApplets || existingApplets.length > 0) && (
-                    <>
-                        <div className="relative flex items-center gap-3">
-                            <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
-                            <span className="text-xs uppercase text-gray-400 dark:text-gray-500">
-                                {t("or choose an existing app")}
-                            </span>
-                            <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
-                        </div>
-
-                        {isLoadingApplets ? (
-                            <div className="flex justify-center py-4">
-                                <Loader2 className="h-5 w-5 animate-spin text-gray-400" />
+                        </p>
+                        {isLoadingSuggestions ? (
+                            <div className="flex items-center gap-2 text-sm text-gray-400 dark:text-gray-500">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                {t("Loading suggestions...")}
+                            </div>
+                        ) : suggestions.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                {suggestions.map((suggestion) => (
+                                    <button
+                                        key={suggestion}
+                                        type="button"
+                                        onClick={() => {
+                                            setPrompt(t(suggestion));
+                                            setError(null);
+                                            setIsClarification(false);
+                                            setAlternatives([]);
+                                        }}
+                                        className="flex min-h-10 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-start text-xs text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:border-sky-700 dark:hover:bg-sky-900/40"
+                                    >
+                                        <Sparkles className="h-3 w-3 shrink-0" />
+                                        <span>{t(suggestion)}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+                        <textarea
+                            value={prompt}
+                            onChange={(e) => setPrompt(e.target.value)}
+                            placeholder={t(
+                                "e.g., A glowing starfield where planets open my favorite Concierge spaces",
+                            )}
+                            rows={3}
+                            dir="auto"
+                            className="w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:border-sky-400 focus:ring-2 focus:ring-sky-400 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 dark:placeholder-gray-500 dark:focus:border-sky-500 dark:focus:ring-sky-500"
+                            onKeyDown={(e) => {
+                                if (e.key === "Enter" && e.ctrlKey) {
+                                    e.preventDefault();
+                                    handleGenerate();
+                                }
+                            }}
+                        />
+                        {error && isClarification ? (
+                            <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-800/80 dark:bg-sky-950/35">
+                                <div
+                                    role="alert"
+                                    className="flex items-start gap-2 text-sm text-sky-900 dark:text-sky-100"
+                                >
+                                    <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-500 dark:text-sky-400" />
+                                    <p>{error}</p>
+                                </div>
+                                {alternatives.length > 0 && (
+                                    <div className="space-y-2">
+                                        <p className="text-xs font-medium text-sky-800/80 dark:text-sky-300/80">
+                                            {t(
+                                                "Pick a direction to keep going, or refine your prompt above:",
+                                            )}
+                                        </p>
+                                        {alternatives.map((alternative) => (
+                                            <button
+                                                key={alternative}
+                                                type="button"
+                                                onClick={() => {
+                                                    setPrompt(t(alternative));
+                                                    setError(null);
+                                                    setIsClarification(false);
+                                                    setAlternatives([]);
+                                                }}
+                                                className="block min-h-10 w-full rounded-lg border border-sky-200 bg-white/90 px-3 py-2 text-start text-sm text-sky-800 transition-colors hover:border-sky-300 hover:bg-sky-100/80 dark:border-sky-800 dark:bg-gray-900/60 dark:text-sky-200 dark:hover:border-sky-700 dark:hover:bg-sky-900/40"
+                                            >
+                                                {t(alternative)}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                                <div className="flex justify-end pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            handleGenerate({
+                                                skipClarification: true,
+                                            })
+                                        }
+                                        className="min-h-10 rounded-md px-3 py-1.5 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-900/50"
+                                    >
+                                        {t("Build my original idea anyway")}
+                                    </button>
+                                </div>
                             </div>
                         ) : (
-                            <div className="flex gap-3 overflow-x-auto pb-1">
-                                {existingApplets.map((applet) => {
-                                    const id = String(applet._id);
-                                    const iconName = applet.app?.icon;
-                                    const Icon =
-                                        iconName && Icons[iconName]
-                                            ? Icons[iconName]
-                                            : AppWindow;
-                                    return (
-                                        <button
-                                            key={id}
-                                            type="button"
-                                            disabled={
-                                                Boolean(isSettingHome) || isBusy
-                                            }
-                                            onClick={() =>
-                                                handleSelectExisting(applet)
-                                            }
-                                            className="flex min-w-[6rem] flex-col items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-center transition-colors hover:border-sky-300 hover:bg-sky-50 disabled:pointer-events-none disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-sky-700 dark:hover:bg-sky-950/30"
-                                        >
-                                            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700">
-                                                {isSettingHome === id ? (
-                                                    <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
-                                                ) : (
-                                                    <Icon className="h-4 w-4 text-gray-600 dark:text-gray-400" />
-                                                )}
-                                            </div>
-                                            <span className="line-clamp-2 w-full text-xs font-medium text-gray-900 dark:text-gray-100">
-                                                {applet.name}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
+                            <>
+                                {error && (
+                                    <p
+                                        role="alert"
+                                        className="text-sm text-red-600 dark:text-red-400"
+                                    >
+                                        {error}
+                                    </p>
+                                )}
+                                {alternatives.length > 0 && (
+                                    <div className="space-y-2">
+                                        <p className="text-sm text-gray-600 dark:text-gray-300">
+                                            {t(
+                                                "Your Home hasn't changed. Try one of these ideas:",
+                                            )}
+                                        </p>
+                                        {alternatives.map((alternative) => (
+                                            <button
+                                                key={alternative}
+                                                type="button"
+                                                onClick={() => {
+                                                    setPrompt(t(alternative));
+                                                    setError(null);
+                                                    setAlternatives([]);
+                                                }}
+                                                className="block min-h-10 w-full rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-start text-sm text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/40"
+                                            >
+                                                {t(alternative)}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </>
                         )}
-                    </>
-                )}
-            </div>
+                        <div className="flex justify-end">
+                            <button
+                                type="button"
+                                disabled={!prompt.trim()}
+                                onClick={() => handleGenerate()}
+                                className="flex min-h-10 items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                <Sparkles className="h-4 w-4" />
+                                {t("Generate & Set as Home")}
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Only surface the "existing applet" picker when the user
+                        actually has applets (or we're still loading them). */}
+                    {(isLoadingApplets || existingApplets.length > 0) && (
+                        <>
+                            <div className="relative flex items-center gap-3">
+                                <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
+                                <span className="text-xs uppercase text-gray-400 dark:text-gray-500">
+                                    {t("or choose an existing app")}
+                                </span>
+                                <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
+                            </div>
+
+                            {isLoadingApplets ? (
+                                <div className="flex justify-center py-4">
+                                    <Loader2 className="h-5 w-5 animate-spin text-gray-400" />
+                                </div>
+                            ) : (
+                                <div className="flex gap-3 overflow-x-auto pb-1">
+                                    {existingApplets.map((applet) => {
+                                        const id = String(applet._id);
+                                        const iconName = applet.app?.icon;
+                                        const Icon =
+                                            iconName && Icons[iconName]
+                                                ? Icons[iconName]
+                                                : AppWindow;
+                                        return (
+                                            <button
+                                                key={id}
+                                                type="button"
+                                                disabled={Boolean(
+                                                    isSettingHome,
+                                                )}
+                                                onClick={() =>
+                                                    handleSelectExisting(applet)
+                                                }
+                                                className="flex min-w-[6rem] flex-col items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-center transition-colors hover:border-sky-300 hover:bg-sky-50 disabled:pointer-events-none disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-sky-700 dark:hover:bg-sky-950/30"
+                                            >
+                                                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700">
+                                                    {isSettingHome === id ? (
+                                                        <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                                                    ) : (
+                                                        <Icon className="h-4 w-4 text-gray-600 dark:text-gray-400" />
+                                                    )}
+                                                </div>
+                                                <span className="line-clamp-2 w-full text-xs font-medium text-gray-900 dark:text-gray-100">
+                                                    {applet.name}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
         </HomeWidgetDialogShell>
     );
 }
@@ -2946,18 +3141,20 @@ function HomeGridItem({
                     </>
                 )}
             </div>
-            {isEditing && item.type === "applet" ? (
+            {isEditing &&
+            item.type === "applet" &&
+            canDiscussApplet(item.applet) ? (
                 <button
                     type="button"
                     data-testid="home-modify-applet"
-                    className="absolute end-1.5 bottom-1.5 z-20 inline-flex min-h-8 items-center gap-1.5 rounded-full bg-white/80 px-2.5 text-xs font-medium text-gray-700 shadow-sm backdrop-blur-sm ring-1 ring-black/[0.08] transition hover:bg-white hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-gray-900/80 dark:text-gray-200 dark:ring-white/15 dark:hover:bg-gray-800 dark:hover:text-white dark:focus:ring-sky-900/40"
+                    className="absolute end-1.5 bottom-1.5 z-20 inline-flex min-h-10 items-center gap-1.5 rounded-full bg-white/80 px-2.5 text-xs font-medium text-gray-700 shadow-sm backdrop-blur-sm ring-1 ring-black/[0.08] transition hover:bg-white hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-gray-900/80 dark:text-gray-200 dark:ring-white/15 dark:hover:bg-gray-800 dark:hover:text-white dark:focus:ring-sky-900/40"
                     onClick={() => onModifyApplet?.(item)}
                     disabled={isPending}
-                    title={t("Edit")}
-                    aria-label={t("Edit")}
+                    title={t("Discuss with agent")}
+                    aria-label={t("Discuss with agent")}
                 >
                     <Sparkles className="h-3.5 w-3.5" />
-                    {t("Edit")}
+                    {t("Discuss with agent")}
                 </button>
             ) : null}
         </div>
@@ -3437,6 +3634,11 @@ function DigestMiniCard({ block, isLayoutEditing = false, onOpen, t }) {
                         </span>
                     )}
                 </div>
+                {getAutomationRefreshNotice(block) && (
+                    <p className="mt-2 text-xs text-amber-800 dark:text-amber-200">
+                        {t(getAutomationRefreshNotice(block))}
+                    </p>
+                )}
                 <p className="mt-3 line-clamp-3 min-h-0 text-sm leading-5 text-gray-600 dark:text-gray-300">
                     {preview}
                 </p>

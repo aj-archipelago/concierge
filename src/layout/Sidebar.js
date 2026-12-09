@@ -12,6 +12,7 @@ import {
     EditIcon,
     GripVertical,
     Loader2,
+    ListTodo,
     Pencil,
     Plus,
     ChevronDown,
@@ -552,6 +553,7 @@ export default React.forwardRef(function Sidebar(
     const [isSidebarInteractionExpanded, setIsSidebarInteractionExpanded] =
         useState(false);
     const [isSidebarHoverExpanded, setIsSidebarHoverExpanded] = useState(false);
+    const [isHeaderOpen, setIsHeaderOpen] = useState(false);
     const [optimisticSidebarOrder, setOptimisticSidebarOrder] = useState([]);
     const [removedSidebarAppIds, setRemovedSidebarAppIds] = useState([]);
     const [showSidebarAddPicker, setShowSidebarAddPicker] = useState(false);
@@ -602,6 +604,21 @@ export default React.forwardRef(function Sidebar(
     const expandTimerRef = useRef(null);
     const hoverControlsTimerRef = useRef(null);
     const retractTimerRef = useRef(null);
+    const handleHeaderOpenChange = useCallback((open) => {
+        setIsHeaderOpen(open);
+        if (!open) {
+            for (const timer of [
+                expandTimerRef,
+                hoverControlsTimerRef,
+                retractTimerRef,
+            ]) {
+                clearTimeout(timer.current);
+                timer.current = null;
+            }
+            setIsSidebarInteractionExpanded(false);
+            setIsSidebarHoverExpanded(false);
+        }
+    }, []);
     const sensors = useSensors(
         useSensor(PointerSensor),
         useSensor(KeyboardSensor, {
@@ -715,7 +732,8 @@ export default React.forwardRef(function Sidebar(
         onToggleSidebarEdit &&
         !isMobile &&
         (!isCollapsed || isSidebarHoverExpanded || isEditingSidebar);
-    const isVisuallyCollapsed = isCollapsed && !isSidebarInteractionExpanded;
+    const isInteractionExpanded = isSidebarInteractionExpanded || isHeaderOpen;
+    const isVisuallyCollapsed = isCollapsed && !isInteractionExpanded;
 
     useEffect(() => {
         return () => {
@@ -732,8 +750,8 @@ export default React.forwardRef(function Sidebar(
     }, []);
 
     useEffect(() => {
-        onInteractionExpandedChange?.(isSidebarInteractionExpanded);
-    }, [isSidebarInteractionExpanded, onInteractionExpandedChange]);
+        onInteractionExpandedChange?.(isInteractionExpanded);
+    }, [isInteractionExpanded, onInteractionExpandedChange]);
 
     useEffect(() => {
         return () => {
@@ -1386,13 +1404,16 @@ export default React.forwardRef(function Sidebar(
                 isCollapsed &&
                     cn(
                         "group transition-[width] duration-100 shadow-xl",
-                        isSidebarInteractionExpanded ? "w-56" : "w-14",
+                        isInteractionExpanded ? "w-56" : "w-14",
                     ),
                 !isCollapsed && "w-56",
                 renderHeader && "pt-0",
             )}
         >
-            {renderHeader?.({ collapsed: isVisuallyCollapsed })}
+            {renderHeader?.({
+                collapsed: isVisuallyCollapsed,
+                onOpenChange: handleHeaderOpenChange,
+            })}
             {showPinButton && (
                 <button
                     type="button"
@@ -1551,9 +1572,7 @@ export default React.forwardRef(function Sidebar(
                                 data-testid="sidebar-colleagues-button"
                                 onClick={() => {
                                     onNavigate?.();
-                                    router.push(
-                                        `/colleagues?view=${hasUnreadUpdates ? "recent" : "team"}`,
-                                    );
+                                    router.push("/tasks");
                                 }}
                                 title={t("colleagues.title")}
                                 aria-label={
@@ -1563,14 +1582,18 @@ export default React.forwardRef(function Sidebar(
                                 }
                                 className={cn(
                                     "flex h-10 lg:h-8 items-center gap-x-2.5 w-full rounded-md px-2 text-xs font-medium text-gray-700 dark:text-gray-200",
-                                    pathname?.startsWith("/colleagues") ||
+                                    pathname?.startsWith("/tasks") ||
+                                        pathname?.startsWith("/colleagues") ||
                                         pathname?.startsWith("/automations")
                                         ? "bg-gray-100 dark:bg-gray-700"
                                         : "hover:bg-gray-100 dark:hover:bg-gray-700",
                                 )}
                             >
                                 <span className="relative shrink-0">
-                                    <WispIcon className="h-4 w-4 text-gray-400" />
+                                    <ListTodo
+                                        className="h-4 w-4 text-gray-400 dark:text-gray-400"
+                                        aria-hidden="true"
+                                    />
                                     {hasUnreadUpdates && (
                                         <span
                                             data-testid="sidebar-colleagues-unread-dot"
@@ -1588,6 +1611,35 @@ export default React.forwardRef(function Sidebar(
                                     )}
                                 >
                                     {t("colleagues.title")}
+                                </span>
+                            </button>
+
+                            <button
+                                type="button"
+                                data-testid="sidebar-assistants-button"
+                                onClick={() => {
+                                    onNavigate?.();
+                                    router.push("/assistants");
+                                }}
+                                title={t("colleagues.team")}
+                                aria-label={t("colleagues.team")}
+                                className={cn(
+                                    "flex h-10 lg:h-8 items-center gap-x-2.5 w-full rounded-md px-2 text-xs font-medium text-gray-700 dark:text-gray-200",
+                                    pathname?.startsWith("/assistants")
+                                        ? "bg-gray-100 dark:bg-gray-700"
+                                        : "hover:bg-gray-100 dark:hover:bg-gray-700",
+                                )}
+                            >
+                                <WispIcon className="h-4 w-4 shrink-0 text-gray-400 dark:text-gray-500" />
+                                <span
+                                    className={cn(
+                                        "select-none whitespace-nowrap",
+                                        isVisuallyCollapsed
+                                            ? "hidden"
+                                            : "inline",
+                                    )}
+                                >
+                                    {t("colleagues.team")}
                                 </span>
                             </button>
 
@@ -1958,7 +2010,7 @@ export default React.forwardRef(function Sidebar(
                                         className={cn(
                                             "text-xs whitespace-nowrap text-gray-500 dark:text-gray-300",
                                             isCollapsed &&
-                                                !isSidebarInteractionExpanded &&
+                                                !isInteractionExpanded &&
                                                 "hidden",
                                         )}
                                     >

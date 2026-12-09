@@ -23,19 +23,41 @@ export function createGraphqlProgressSseResponse({
     logPrefix = "graphql-progress-sse",
     run,
     timeoutMs = null,
+    resetTimeoutOnActivity = false,
+    maxDurationMs = null,
     timeoutMessage = "Streaming request timed out before completion",
     keepAliveMs = null,
+    signal,
+    onCancel = () => {},
 }) {
     const encoder = new TextEncoder();
     let clientConnected = true;
     let graphqlSubscription = null;
     let timeoutId = null;
+    let maxDurationId = null;
     let keepAliveId = null;
+    const execution = new AbortController();
+    let closeActiveStream = () => {};
+    const cancelExecution = () => {
+        if (execution.signal.aborted) return;
+        execution.abort();
+        onCancel();
+    };
+    const handleAbort = () => {
+        cancelExecution();
+        unsubscribe();
+        closeActiveStream();
+    };
 
     const clearTimer = () => {
-        if (!timeoutId) return;
-        clearTimeout(timeoutId);
-        timeoutId = null;
+        if (timeoutId) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+        }
+        if (maxDurationId) {
+            clearTimeout(maxDurationId);
+            maxDurationId = null;
+        }
     };
 
     const clearKeepAlive = () => {
@@ -60,8 +82,15 @@ export function createGraphqlProgressSseResponse({
 
     const stream = new ReadableStream({
         async start(controller) {
+            let armIdleTimeout = () => {};
             const sendEvent = (event, data) => {
                 if (!clientConnected) return;
+                if (
+                    resetTimeoutOnActivity &&
+                    (event === "data" || event === "status")
+                ) {
+                    armIdleTimeout();
+                }
 
                 try {
                     controller.enqueue(
@@ -79,6 +108,7 @@ export function createGraphqlProgressSseResponse({
             const closeStream = () => {
                 clearTimer();
                 clearKeepAlive();
+                signal?.removeEventListener("abort", handleAbort);
                 if (!clientConnected) return;
 
                 try {
@@ -93,15 +123,33 @@ export function createGraphqlProgressSseResponse({
                     }
                 }
             };
+            closeActiveStream = closeStream;
+            if (signal?.aborted) {
+                handleAbort();
+                return;
+            }
+            signal?.addEventListener("abort", handleAbort, { once: true });
 
-            if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-                timeoutId = setTimeout(() => {
-                    timeoutId = null;
-                    sendEvent("error", { error: timeoutMessage });
-                    unsubscribe();
-                    closeStream();
-                }, timeoutMs);
+            const triggerTimeout = () => {
+                clearTimer();
+                sendEvent("error", { error: timeoutMessage });
+                cancelExecution();
+                unsubscribe();
+                closeStream();
+            };
+
+            armIdleTimeout = () => {
+                if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+                if (timeoutId) clearTimeout(timeoutId);
+                timeoutId = setTimeout(triggerTimeout, timeoutMs);
                 timeoutId.unref?.();
+            };
+
+            armIdleTimeout();
+
+            if (Number.isFinite(maxDurationMs) && maxDurationMs > 0) {
+                maxDurationId = setTimeout(triggerTimeout, maxDurationMs);
+                maxDurationId.unref?.();
             }
 
             if (Number.isFinite(keepAliveMs) && keepAliveMs > 0) {
@@ -124,6 +172,7 @@ export function createGraphqlProgressSseResponse({
                 subscriptionId,
                 handlers,
             ) => {
+                if (execution.signal.aborted || !clientConnected) return null;
                 unsubscribe();
                 graphqlSubscription = graphqlClient
                     .subscribe({
@@ -195,6 +244,7 @@ export function createGraphqlProgressSseResponse({
                     closeStream,
                     unsubscribe,
                     subscribeToRequestProgress,
+                    signal: execution.signal,
                 });
             } catch (error) {
                 console.error(`[${logPrefix}] Error setting up stream:`, error);
@@ -206,6 +256,8 @@ export function createGraphqlProgressSseResponse({
             }
         },
         cancel() {
+            cancelExecution();
+            signal?.removeEventListener("abort", handleAbort);
             clearTimer();
             clearKeepAlive();
             clientConnected = false;

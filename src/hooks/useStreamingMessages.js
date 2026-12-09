@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { toast } from "react-toastify";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import {
@@ -76,36 +77,37 @@ function resolveClientToolInfo(session, info = {}) {
 }
 
 function startClientToolHeartbeat(session, info) {
-    const toolCallbackId = info?.toolCallbackId;
-    if (!session || !toolCallbackId) return () => {};
-
-    const existing = session.clientToolHeartbeats?.get(toolCallbackId);
-    if (existing) return existing;
-
-    const sendHeartbeat = () => {
-        const toolInfo = resolveClientToolInfo(session, info);
-        Promise.resolve(
-            session.callbacks?.onClientSideToolHeartbeat?.(toolInfo),
-        ).catch(() => {});
+    let active = true;
+    let inFlight = false;
+    const stop = () => {
+        active = false;
+        clearInterval(intervalId);
+        session.clientToolHeartbeats?.delete(info.toolCallbackId);
+    };
+    const sendHeartbeat = async () => {
+        if (!active || inFlight) return false;
+        inFlight = true;
+        try {
+            return (
+                (await session.callbacks?.onClientSideToolHeartbeat?.(info)) ===
+                true
+            );
+        } catch {
+            return false;
+        } finally {
+            inFlight = false;
+        }
     };
     const intervalId = setInterval(
         sendHeartbeat,
         CLIENT_TOOL_HEARTBEAT_INTERVAL_MS,
     );
-    const stop = () => {
-        clearInterval(intervalId);
-        session.clientToolHeartbeats?.delete(toolCallbackId);
-    };
-
-    session.clientToolHeartbeats ||= new Map();
-    session.clientToolHeartbeats.set(toolCallbackId, stop);
-    sendHeartbeat();
-    return stop;
+    session.clientToolHeartbeats.set(info.toolCallbackId, stop);
+    return { stop, sendHeartbeat, isActive: () => active };
 }
 
 function dispatchClientSideTool(session, info) {
     const toolInfo = resolveClientToolInfo(session, info);
-    startClientToolHeartbeat(session, toolInfo);
     const toolHandler = session.callbacks?.onClientSideToolCall;
     if (!toolHandler) {
         session.pendingClientTools ||= new Map();
@@ -113,11 +115,25 @@ function dispatchClientSideTool(session, info) {
         return;
     }
     session.pendingClientTools?.delete(toolInfo.toolCallbackId);
-    Promise.resolve(toolHandler(toolInfo))
+    if (session.clientToolHeartbeats.has(toolInfo.toolCallbackId)) return;
+    // Unique to this execution, including across tabs/reloads. The owning
+    // server claims the callback before any action is allowed to run.
+    toolInfo.executionId = uuidv4();
+    const heartbeat = startClientToolHeartbeat(session, toolInfo);
+    const run = async () => {
+        let accepted = await heartbeat.sendHeartbeat();
+        for (const delayMs of [250, 750]) {
+            if (accepted || !heartbeat.isActive()) break;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            if (!heartbeat.isActive()) return;
+            accepted = await heartbeat.sendHeartbeat();
+        }
+        if (!accepted || !heartbeat.isActive()) return;
+        await toolHandler(toolInfo);
+    };
+    run()
         .catch(() => {})
-        .finally(() => {
-            session.clientToolHeartbeats?.get(toolInfo.toolCallbackId)?.();
-        });
+        .finally(heartbeat.stop);
 }
 
 function flushPendingClientTools(session) {
@@ -509,6 +525,32 @@ export function useStreamingMessages({
                             activeTextIndex: null,
                         });
                     } else {
+                        if (
+                            !session.firstAnswerMeasured &&
+                            typeof content === "string" &&
+                            content.trim()
+                        ) {
+                            session.firstAnswerMeasured = true;
+                            const measuredRunId = session.streamRunId;
+                            // Allow React's update and a browser frame before measuring.
+                            scheduleNextPaint(() =>
+                                scheduleNextPaint(() => {
+                                    if (session.streamRunId !== measuredRunId)
+                                        return;
+                                    const start = `chat:${chatId}:submit`;
+                                    if (
+                                        performance.getEntriesByName?.(start)
+                                            .length
+                                    ) {
+                                        performance.measure(
+                                            `chat:${chatId}:first-answer-frame`,
+                                            start,
+                                        );
+                                        performance.clearMarks(start);
+                                    }
+                                }),
+                            );
+                        }
                         const newTime = s.startTime
                             ? Math.floor((Date.now() - s.startTime) / 1000)
                             : s.thinkingDuration || 0;
@@ -586,6 +628,7 @@ export function useStreamingMessages({
             session.clientToolHeartbeats = new Map();
             session.reader = reader;
             session.streamRunId = (session.streamRunId || 0) + 1;
+            session.firstAnswerMeasured = false;
             const streamRunId = session.streamRunId;
 
             const clearDetachedStreamState = () => {

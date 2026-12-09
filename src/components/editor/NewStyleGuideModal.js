@@ -69,9 +69,9 @@ const NewStyleGuideModal = ({ text, html, onCommit, onClose }) => {
     );
     const reasoningEffortLevels =
         getReasoningEffortLevelsForModel(selectedModel);
-    const hasModelReasoningRestriction =
-        Array.isArray(selectedModel?.supportedReasoningEfforts) &&
-        selectedModel.supportedReasoningEfforts.length > 0;
+    const hasModelReasoningRestriction = Array.isArray(
+        selectedModel?.supportedReasoningEfforts,
+    );
     const displayedReasoningEffort = hasModelReasoningRestriction
         ? normalizeReasoningEffortForModel(selectedModel, reasoningEffort)
         : reasoningEffort;
@@ -759,7 +759,18 @@ const NewStyleGuideModal = ({ text, html, onCommit, onClose }) => {
                         ) : (
                             <Select
                                 value={selectedLLM}
-                                onValueChange={setSelectedLLM}
+                                onValueChange={(nextId) => {
+                                    const effort = chatModels?.find(
+                                        (model) => model.modelId === nextId,
+                                    )?.defaultReasoningEffort;
+                                    if (
+                                        agentMode &&
+                                        nextId !== selectedLLM &&
+                                        effort
+                                    )
+                                        setReasoningEffort(effort);
+                                    setSelectedLLM(nextId);
+                                }}
                                 disabled={isChecking}
                             >
                                 <SelectTrigger className="w-full">
@@ -848,12 +859,12 @@ const NewStyleGuideModal = ({ text, html, onCommit, onClose }) => {
                                 {t("Agent Mode")}
                             </label>
                         </div>
-                        {agentMode && (
-                            <div className="flex items-center gap-2">
+                        {agentMode && reasoningEffortLevels.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2">
                                 <label className="text-sm text-gray-700 dark:text-gray-300">
                                     {t("Reasoning")}
                                 </label>
-                                <div className="flex rounded-md overflow-hidden border border-gray-200 dark:border-gray-600">
+                                <div className="flex flex-wrap rounded-md overflow-hidden border border-gray-200 dark:border-gray-600">
                                     {reasoningEffortLevels.map((level) => (
                                         <button
                                             key={level}
@@ -862,7 +873,7 @@ const NewStyleGuideModal = ({ text, html, onCommit, onClose }) => {
                                                 setReasoningEffort(level)
                                             }
                                             disabled={isChecking}
-                                            className={`px-2 py-1 text-xs font-medium transition-colors capitalize ${
+                                            className={`min-h-10 min-w-10 px-2 py-1 text-xs font-medium transition-colors capitalize ${
                                                 displayedReasoningEffort ===
                                                 level
                                                     ? "bg-sky-500 text-white"
@@ -873,6 +884,7 @@ const NewStyleGuideModal = ({ text, html, onCommit, onClose }) => {
                                                 reasoningEffortLevelLabelKey(
                                                     level,
                                                 ),
+                                                { defaultValue: level },
                                             )}
                                         </button>
                                     ))}

@@ -11,7 +11,7 @@ import {
 } from "../../../utils/media-service-utils";
 import { fetchAllowedBlobUrl } from "../../../utils/llm-file-utils";
 import {
-    createAgentContextStorageTarget,
+    createAppletSharedStorageTarget,
     createChatStorageTarget,
 } from "../../../../../src/utils/storageTargets";
 import { getCanvasAppletForDataAccess } from "../utils";
@@ -67,7 +67,7 @@ function safeDirectory(value) {
 }
 
 function storageTarget(contextId) {
-    return createAgentContextStorageTarget(`applet-shared:${contextId}`);
+    return createAppletSharedStorageTarget(contextId);
 }
 
 function relativeContextPath(file) {

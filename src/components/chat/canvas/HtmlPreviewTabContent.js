@@ -48,6 +48,8 @@ import {
 import MonacoEditor from "@monaco-editor/react";
 import { ThemeContext } from "@/src/contexts/ThemeProvider";
 import { LanguageContext } from "@/src/contexts/LanguageProvider";
+import CanvasBrowserLink, { workspacePreviewUrl } from "./CanvasBrowserLink";
+import { isValidObjectId } from "@/src/utils/helper";
 import { useContentLoader } from "./useContentLoader";
 import { TabContentLoader } from "./TabContentLoader";
 import { injectAppletIdMeta } from "@/src/utils/appletHtmlUtils";
@@ -67,11 +69,17 @@ import {
     extractHtmlStructure,
     filterDarkClasses,
     generateFilteredSandboxHtml,
+    getHtmlPresentationKey,
     normalizeAppletLocale,
     parseAppletParams,
 } from "@/src/utils/themeUtils";
 import CanvasAppletPublishDialog from "./CanvasAppletPublishDialog";
 import CanvasAppletManageDialog from "./CanvasAppletManageDialog";
+import AppletCreationStudio from "@/src/components/applets/AppletCreationStudio";
+import {
+    cancelAppletGeneration,
+    hasActiveAppletGeneration,
+} from "@/src/utils/appletGeneration";
 
 const STREAMING_PREVIEW_IDLE_MS = 2500;
 const STREAMING_PREVIEW_MAX_WAIT_MS = 5000;
@@ -316,10 +324,11 @@ function ThrottledPreview({
         }
 
         const { headContent, bodyContent } = extractHtmlStructure(nextContent);
+        const headKey = headContent + getHtmlPresentationKey(nextContent);
         const shouldPatchBody =
             hasLoadedFrameRef.current &&
             !previewChanged &&
-            headContent === committedHeadContentRef.current;
+            headKey === committedHeadContentRef.current;
         const scrollTop =
             frameWindow?.scrollY ??
             frameDoc?.documentElement?.scrollTop ??
@@ -344,7 +353,7 @@ function ThrottledPreview({
         const markLoaded = () => {
             hasLoadedFrameRef.current = true;
             committedContentRef.current = nextContent;
-            committedHeadContentRef.current = headContent;
+            committedHeadContentRef.current = headKey;
             committedPreviewKeyRef.current = previewKey;
         };
 
@@ -372,8 +381,37 @@ function ThrottledPreview({
     );
 }
 
-function GeneratingAppletOverlay() {
+function GeneratingAppletOverlay({
+    isInitialBuild = false,
+    prompt = "",
+    stage = "generating",
+    plan = "",
+    streamedCode = "",
+    startedAt,
+    onCancel,
+}) {
     const { t } = useTranslation();
+    if (isInitialBuild) {
+        return (
+            <div
+                className="pointer-events-auto absolute inset-0 z-10 flex flex-col overflow-y-auto rounded-lg bg-white/95 p-3 backdrop-blur-[1px] dark:bg-gray-900/95 sm:p-5"
+                data-testid="generating-applet-overlay"
+            >
+                <div className="mx-auto my-auto w-full max-w-2xl">
+                    <AppletCreationStudio
+                        variant="applet"
+                        prompt={prompt}
+                        stage={stage || "generating"}
+                        plan={plan}
+                        streamedCode={streamedCode}
+                        startedAt={startedAt}
+                        onCancel={onCancel}
+                    />
+                </div>
+            </div>
+        );
+    }
+
     return (
         <div
             className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/60 backdrop-blur-[1px] dark:bg-gray-900/60"
@@ -490,37 +528,43 @@ export default function HtmlPreviewTabContent({
     // Saved previews retain file identity, not the inline body or a permanent
     // signed URL. Resolve ordinary workspace files through the authenticated
     // endpoint on every restore/retry. Applets keep their own access check.
+    const registeredAppletId = isValidObjectId(initialContent?.appletId)
+        ? initialContent.appletId
+        : null;
     const savedWorkspacePath =
         initialContent?.workspacePath ||
         (initialContent?.blobPath
             ? `/workspace/files/${initialContent.blobPath.replace(/^\/+/, "")}`
             : null);
     const workspaceUrl =
-        !initialContent?.appletId &&
+        !registeredAppletId &&
         savedWorkspacePath?.startsWith("/workspace/files/")
             ? `/api/workspace/file?${new URLSearchParams({ path: savedWorkspacePath })}`
             : null;
     const url = workspaceUrl || initialContent?.url;
-    const fileHash = !initialContent?.appletId
-        ? initialContent?.fileHash
-        : null;
+    const fileHash = !registeredAppletId ? initialContent?.fileHash : null;
     const inlineHtml = initialContent?.htmlContent;
     const htmlStatus = initialContent?.htmlStatus; // 'copying' | 'syncing' | 'generating' | 'error' | 'live' | null
+    const htmlPrompt = initialContent?.htmlPrompt || "";
+    const htmlStage = initialContent?.htmlStage || "generating";
+    const htmlPlan = initialContent?.htmlPlan || "";
+    const htmlStartedAt = initialContent?.htmlStartedAt;
     const title =
         initialContent?.title || initialContent?.filename || t("HTML Preview");
 
     const isGenerating = htmlStatus === "generating";
-    const shouldLoadDraftFromUrl = !!(
-        initialContent?.appletId &&
-        url &&
-        !inlineHtml
-    );
+    const canCancelGeneration =
+        isGenerating && hasActiveAppletGeneration(tabId);
+    const handleCancelGeneration = useCallback(() => {
+        cancelAppletGeneration(tabId);
+    }, [tabId]);
+    const shouldLoadDraftFromUrl = !!(registeredAppletId && url && !inlineHtml);
     const fetchOptions = useMemo(
         () =>
-            initialContent?.appletId || workspaceUrl
+            registeredAppletId || workspaceUrl
                 ? { cache: "no-store" }
                 : undefined,
-        [initialContent?.appletId, workspaceUrl],
+        [registeredAppletId, workspaceUrl],
     );
 
     // After a page refresh, the blob URL is stripped from persisted canvas state
@@ -528,7 +572,7 @@ export default function HtmlPreviewTabContent({
     // but no url or inlineHtml, re-validate access via the API before loading.
     const [isRevalidating, setIsRevalidating] = useState(
         !!(
-            initialContent?.appletId &&
+            registeredAppletId &&
             !initialContent?.url &&
             !initialContent?.htmlContent &&
             initialContent?.htmlStatus !== "error"
@@ -559,7 +603,7 @@ export default function HtmlPreviewTabContent({
     const loadError = isGenerating || isRevalidating ? null : error;
 
     useEffect(() => {
-        const appletId = initialContent?.appletId;
+        const appletId = registeredAppletId;
         if (
             !appletId ||
             !isActive ||
@@ -615,7 +659,7 @@ export default function HtmlPreviewTabContent({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
-        initialContent?.appletId,
+        registeredAppletId,
         initialContent?.url,
         initialContent?.htmlContent,
         initialContent?.htmlStatus,
@@ -627,12 +671,8 @@ export default function HtmlPreviewTabContent({
     // script and full sandbox wrapper come from OutputSandbox (same path the
     // published /applet route uses), so we don't inject the SDK ourselves.
     const htmlContent = useMemo(
-        () =>
-            injectAppletIdMeta(
-                rawHtmlContent,
-                initialContent?.appletId || null,
-            ),
-        [rawHtmlContent, initialContent?.appletId],
+        () => injectAppletIdMeta(rawHtmlContent, registeredAppletId || null),
+        [rawHtmlContent, registeredAppletId],
     );
 
     // Track user edits to the code tab — null means "not edited yet"
@@ -692,15 +732,15 @@ export default function HtmlPreviewTabContent({
     // --- Canvas applet record (v2) ---
     // Resolve applet ID from initialContent prop or from <meta name="applet-id"> in the HTML
     const resolvedAppletId = useMemo(() => {
-        if (initialContent?.appletId) return initialContent.appletId;
+        if (registeredAppletId) return initialContent.appletId;
         if (rawHtmlContent) {
             const match = rawHtmlContent.match(
                 /<meta\s+name=["']applet-id["']\s+content=["']([^"']+)["']/i,
             );
-            return match ? match[1] : null;
+            return match && isValidObjectId(match[1]) ? match[1] : null;
         }
         return null;
-    }, [initialContent?.appletId, rawHtmlContent]);
+    }, [registeredAppletId, rawHtmlContent]);
 
     useEffect(() => {
         setViewMode(
@@ -1674,6 +1714,45 @@ export default function HtmlPreviewTabContent({
         return null;
     }
 
+    const localPreview =
+        canEditAppletMetadata &&
+        (isWidgetView
+            ? editedWidgetHtml != null ||
+              (widgetDisplayHtml &&
+                  widgetDisplayHtml !== appletRecord.widgetHtml)
+            : (isPendingSavedVersionSelected && !selectedVersionContent) ||
+              (isViewingDraft &&
+                  (hasEditedDraft || (inlineHtml && hasGeneratedDraft))));
+    const publicRuntime =
+        appletRecord &&
+        !appletRecord.isOwner &&
+        !appletRecord.isShared &&
+        Number.isInteger(appletRecord.publishedVersionIndex);
+    const previewView = localPreview
+        ? "local"
+        : isWidgetView
+          ? "widget"
+          : isViewingDraft
+            ? "draft"
+            : String(selectedVersionIndex + 1);
+    const browserLink = !isGenerating && (
+        <CanvasBrowserLink
+            href={
+                publicRuntime
+                    ? `/published/applets/${encodeURIComponent(resolvedAppletId)}?embed=1`
+                    : resolvedAppletId
+                      ? `/applets/${encodeURIComponent(resolvedAppletId)}/preview?embed=1&view=${previewView}`
+                      : editedHtml == null
+                        ? workspacePreviewUrl(previewWorkspacePath)
+                        : null
+            }
+            localAppletId={localPreview ? resolvedAppletId : null}
+            html={activeDisplayHtml}
+            title={title}
+            baseHref={getWorkspaceBaseHref(previewWorkspacePath)}
+            overlay={isChromeHidden}
+        />
+    );
     if (isChromeHidden) {
         return (
             <div className="group/html-preview relative flex h-full min-h-0 flex-col overflow-hidden bg-white dark:bg-gray-800">
@@ -1687,8 +1766,23 @@ export default function HtmlPreviewTabContent({
                     workspacePath={previewWorkspacePath}
                     frameless={true}
                 />
-                {isGenerating && <GeneratingAppletOverlay />}
-                <div className="pointer-events-none absolute end-3 top-3 z-20 flex items-center gap-2 opacity-0 transition-opacity group-hover/html-preview:opacity-100 group-focus-within/html-preview:opacity-100">
+                {isGenerating && (
+                    <GeneratingAppletOverlay
+                        isInitialBuild={true}
+                        prompt={htmlPrompt}
+                        stage={htmlStage}
+                        plan={htmlPlan}
+                        streamedCode={displayHtml}
+                        startedAt={htmlStartedAt}
+                        onCancel={
+                            canCancelGeneration
+                                ? handleCancelGeneration
+                                : undefined
+                        }
+                    />
+                )}
+                <div className="pointer-events-none absolute end-3 top-3 z-20 flex items-center gap-2">
+                    {browserLink}
                     <Button
                         type="button"
                         onClick={() => setShowFullscreenPreview(true)}
@@ -1758,7 +1852,7 @@ export default function HtmlPreviewTabContent({
 
     const canvasActionLabelClass = "hidden @[36rem]:inline";
     const canvasPrimaryActionClass =
-        "flex h-8 w-8 items-center justify-center gap-2 px-0 @[36rem]:w-auto @[36rem]:min-w-0 @[36rem]:px-3";
+        "flex h-10 w-10 items-center justify-center gap-2 px-0 @[36rem]:w-auto @[36rem]:min-w-0 @[36rem]:px-3";
     const canShareApplet =
         canShowHeaderControls &&
         !isAppletEditor &&
@@ -1798,7 +1892,7 @@ export default function HtmlPreviewTabContent({
                 type="button"
                 data-testid="applet-view-full"
                 aria-pressed={viewMode === "full"}
-                className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-10 shrink-0 items-center whitespace-nowrap px-3 text-xs font-medium transition ${
                     viewMode === "full"
                         ? "bg-white text-gray-900 dark:bg-gray-700 dark:text-gray-50"
                         : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100"
@@ -1811,7 +1905,7 @@ export default function HtmlPreviewTabContent({
                 type="button"
                 data-testid="applet-view-widget"
                 aria-pressed={viewMode === "widget"}
-                className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-10 shrink-0 items-center whitespace-nowrap px-3 text-xs font-medium transition ${
                     viewMode === "widget"
                         ? "bg-white text-gray-900 dark:bg-gray-700 dark:text-gray-50"
                         : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100"
@@ -1824,7 +1918,26 @@ export default function HtmlPreviewTabContent({
     ) : null;
 
     return (
-        <div className="flex flex-col h-full overflow-hidden">
+        <div
+            dir={layoutDirection}
+            className="flex flex-col h-full overflow-hidden"
+        >
+            {resolvedAppletId && canEditAppletMetadata ? (
+                <p
+                    role="status"
+                    className="shrink-0 border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+                >
+                    {isWidgetView
+                        ? t(
+                              editedWidgetHtml != null
+                                  ? "Widget preview — save to update it for everyone using this app."
+                                  : "This widget is shared with everyone using this app.",
+                          )
+                        : t(
+                              "Home uses the draft. Save creates a version; Publish updates the app link.",
+                          )}
+                </p>
+            ) : null}
             <Tabs
                 defaultValue="preview"
                 className="flex flex-col flex-1 min-h-0 overflow-hidden"
@@ -1927,6 +2040,7 @@ export default function HtmlPreviewTabContent({
                                         </Button>
                                     </div>
                                 )}
+                            {browserLink}
                             {hasOverflowActions ? (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger asChild>
@@ -1934,7 +2048,7 @@ export default function HtmlPreviewTabContent({
                                             type="button"
                                             variant="ghost"
                                             size="icon"
-                                            className="h-8 w-8"
+                                            className="h-10 w-10"
                                             title={t("More actions")}
                                             aria-label={t("More actions")}
                                             data-testid="applet-canvas-more-actions"
@@ -2084,16 +2198,8 @@ export default function HtmlPreviewTabContent({
                                                 ? "flex h-8 items-center justify-center gap-2 bg-sky-600 px-3 text-white hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-600"
                                                 : `${canvasPrimaryActionClass} bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-600`
                                         }
-                                        title={
-                                            isAppletEditor
-                                                ? t("Save this widget to Home")
-                                                : t("Save")
-                                        }
-                                        aria-label={
-                                            isAppletEditor
-                                                ? t("Save widget")
-                                                : t("Save")
-                                        }
+                                        title={t("Save this widget to Home")}
+                                        aria-label={t("Save widget")}
                                     >
                                         {isPublishing ? (
                                             <Loader2 className="h-4 w-4 animate-spin" />
@@ -2107,9 +2213,7 @@ export default function HtmlPreviewTabContent({
                                                     : canvasActionLabelClass
                                             }
                                         >
-                                            {isAppletEditor
-                                                ? t("Save widget")
-                                                : t("Save")}
+                                            {t("Save widget")}
                                         </span>
                                     </Button>
                                 </>
@@ -2247,7 +2351,22 @@ export default function HtmlPreviewTabContent({
                                 padded={isAppletEditor}
                             />
                             {(isGenerating || isGeneratingWidget) && (
-                                <GeneratingAppletOverlay />
+                                <GeneratingAppletOverlay
+                                    isInitialBuild={
+                                        isGenerating && !isGeneratingWidget
+                                    }
+                                    prompt={htmlPrompt}
+                                    stage={htmlStage}
+                                    plan={htmlPlan}
+                                    streamedCode={activeDisplayHtml}
+                                    startedAt={htmlStartedAt}
+                                    onCancel={
+                                        canCancelGeneration &&
+                                        !isGeneratingWidget
+                                            ? handleCancelGeneration
+                                            : undefined
+                                    }
+                                />
                             )}
                             {widgetError && isWidgetView ? (
                                 <p className="absolute inset-x-4 bottom-4 rounded-md bg-red-50 px-3 py-2 text-center text-sm text-red-600 dark:bg-red-950/40 dark:text-red-400">

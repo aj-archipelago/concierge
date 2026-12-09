@@ -93,6 +93,64 @@ it("postpones on pointer activity without rendering on every move", async () => 
     unmount();
 });
 
+it("sends only the app identity and view, without cancelling on equivalent rerenders", async () => {
+    let resolvePreparation;
+    fetch.mockImplementationOnce(
+        () =>
+            new Promise((resolve) => {
+                resolvePreparation = resolve;
+            }),
+    );
+    const appletContext = {
+        appletId: "applet-1",
+        viewMode: "widget",
+        html: "not opening context",
+    };
+    const { props, rerender, unmount } = setup({ appletContext });
+    await advance(3000);
+    rerender({ ...props, appletContext: { ...appletContext } });
+    await act(async () => resolvePreparation(response({ ready: true })));
+    expect(
+        fetch.mock.calls.map(([, options]) => JSON.parse(options.body)),
+    ).toEqual([
+        expect.objectContaining({
+            action: "prepare",
+            appletContext: { appletId: "applet-1", viewMode: "widget" },
+        }),
+        expect.objectContaining({
+            action: "commit",
+            appletContext: { appletId: "applet-1", viewMode: "widget" },
+        }),
+    ]);
+    expect(props.onCommitted).toHaveBeenCalledTimes(1);
+    unmount();
+});
+
+it("cancels an opening when its app view changes during generation", async () => {
+    let resolvePreparation;
+    fetch.mockImplementationOnce(
+        () =>
+            new Promise((resolve) => {
+                resolvePreparation = resolve;
+            }),
+    );
+    const { props, rerender, unmount } = setup({
+        appletContext: { appletId: "applet-1", viewMode: "widget" },
+    });
+    await advance(3000);
+    rerender({
+        ...props,
+        appletContext: { appletId: "applet-1", viewMode: "full" },
+    });
+    await act(async () => resolvePreparation(response({ ready: true })));
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(
+        fetch.mock.calls.map(([, options]) => JSON.parse(options.body).action),
+    ).toEqual(["prepare", "cancel"]);
+    expect(props.onCommitted).not.toHaveBeenCalled();
+    unmount();
+});
+
 it.each(["beforeinput", "paste", "compositionstart", "dragenter", "drop"])(
     "yields permanently after %s",
     async (type) => {

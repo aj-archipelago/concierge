@@ -102,7 +102,7 @@ describe("resolveAgentModelForSend", () => {
         ).toBe("claude-5-sonnet-vertex");
     });
 
-    it("maps a stale same-vendor model to the latest accepted matching family", () => {
+    it("keeps a saved same-vendor model without an explicit redirect", () => {
         expect(
             resolveAgentModelForSend(
                 "claude-41-opus-vertex",
@@ -110,10 +110,10 @@ describe("resolveAgentModelForSend", () => {
                 {},
                 "cortex-agent-chat",
             ),
-        ).toBe("claude-47-opus-vertex");
+        ).toBe("claude-41-opus-vertex");
     });
 
-    it("maps a stale OpenAI GPT model to the latest accepted GPT model", () => {
+    it("keeps a saved OpenAI model without guessing a newer tier", () => {
         expect(
             resolveAgentModelForSend(
                 "oai-gpt51",
@@ -121,10 +121,10 @@ describe("resolveAgentModelForSend", () => {
                 {},
                 "cortex-agent-chat",
             ),
-        ).toBe("oai-gpt55");
+        ).toBe("oai-gpt51");
     });
 
-    it("falls back to the system default when no vendor-family match exists", () => {
+    it("preserves unknown IDs without inventing a migration", () => {
         expect(
             resolveAgentModelForSend(
                 "unknown-legacy-model",
@@ -132,10 +132,10 @@ describe("resolveAgentModelForSend", () => {
                 {},
                 "cortex-agent-chat",
             ),
-        ).toBe("cortex-agent-chat");
+        ).toBe("unknown-legacy-model");
     });
 
-    it("uses the system default when accepted agent models have not loaded", () => {
+    it("preserves the saved choice while metadata loads", () => {
         expect(
             resolveAgentModelForSend(
                 "claude-41-opus-vertex",
@@ -143,7 +143,7 @@ describe("resolveAgentModelForSend", () => {
                 {},
                 "cortex-agent-chat",
             ),
-        ).toBe("cortex-agent-chat");
+        ).toBe("claude-41-opus-vertex");
     });
 });
 

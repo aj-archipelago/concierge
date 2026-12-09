@@ -1,8 +1,11 @@
 /** @jest-environment node */
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
+import Task from "../app/api/models/task.mjs";
+import { BACKGROUND_RUNTIME_ERROR } from "../app/api/utils/background-policy.mjs";
 import Automation from "../app/api/models/automation.js";
 import { createBackgroundTask } from "../app/api/utils/tasks.js";
+import { hasActiveAutomationRun } from "../app/api/automations/utils.js";
 import {
     claimAutomationDispatch,
     releaseAutomationDispatch,
@@ -43,6 +46,7 @@ afterAll(async () => {
 beforeEach(async () => {
     await Automation.deleteMany({});
     jest.clearAllMocks();
+    hasActiveAutomationRun.mockResolvedValue(false);
     row = await Automation.create({
         owner: new mongoose.Types.ObjectId(),
         name: "Test",
@@ -53,6 +57,29 @@ beforeEach(async () => {
         schedule: { frequency: "hourly" },
     });
     createBackgroundTask.mockResolvedValue({ taskId: "task" });
+});
+it("keeps a one-time appointment due until dispatch succeeds", async () => {
+    row.schedule = { frequency: "once", runAt: row.nextRunAt };
+    await row.save();
+    hasActiveAutomationRun.mockResolvedValueOnce(true);
+    await enqueueDueAutomation(row, logger);
+    let current = await Automation.findById(row._id);
+    expect(current.enabled).toBe(true);
+    expect(current.nextRunAt).toEqual(row.nextRunAt);
+    expect(createBackgroundTask).not.toHaveBeenCalled();
+    createBackgroundTask.mockRejectedValueOnce(new Error("Queue unavailable"));
+    await expect(enqueueDueAutomation(row, logger)).rejects.toThrow(
+        "Queue unavailable",
+    );
+    expect((await Automation.findById(row._id)).enabled).toBe(true);
+    await enqueueDueAutomation(row, logger);
+    current = await Automation.findById(row._id);
+    expect(current.enabled).toBe(false);
+    expect(createBackgroundTask.mock.calls[0][0].idempotencyKey).toBe(
+        createBackgroundTask.mock.calls[1][0].idempotencyKey,
+    );
+    await enqueueDueAutomation(current, logger);
+    expect(createBackgroundTask).toHaveBeenCalledTimes(2);
 });
 it("two replicas enqueue a due slot once and advance only after enqueue", async () => {
     createBackgroundTask.mockImplementation(async () => {
@@ -120,4 +147,31 @@ it("does not overwrite a schedule edited while enqueue was in flight", async () 
     });
     await enqueueDueAutomation(row, logger);
     expect((await Automation.findById(row._id)).nextRunAt).toEqual(editedNext);
+});
+
+it("backs off three scheduled runtime failures, then allows a single scheduled retry", async () => {
+    const ended = new Date();
+    await Task.insertMany(
+        Array.from({ length: 3 }, () => ({
+            owner: row.owner,
+            type: "automation-run",
+            automationRefId: row._id,
+            automation: { automationId: row._id, trigger: "scheduled" },
+            status: "failed",
+            statusText: BACKGROUND_RUNTIME_ERROR,
+            lastHeartbeat: ended,
+        })),
+    );
+    await enqueueDueAutomation(row, logger);
+    const delayed = await Automation.findById(row._id);
+    expect(delayed.timeoutBackoffUntil.getTime()).toBe(+ended + 6 * 3600000);
+    expect(delayed.nextRunAt).toEqual(delayed.timeoutBackoffUntil);
+    expect(createBackgroundTask).not.toHaveBeenCalled();
+    await Task.updateMany(
+        { automationRefId: row._id },
+        { lastHeartbeat: new Date(+ended - 7 * 3600000) },
+    );
+    await enqueueDueAutomation(delayed, logger);
+    expect(createBackgroundTask).toHaveBeenCalledTimes(1);
+    expect((await Automation.findById(row._id)).timeoutBackoffUntil).toBeNull();
 });

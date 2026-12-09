@@ -216,19 +216,16 @@ async function captureScreenshot(
 ) {
     let targetElement = activeElement;
 
-    // For HTML/applet content, prefer capturing the iframe body when accessible
+    // Capture the rendered document, including a background or theme on <html>.
+    // A snapshot of an inaccessible iframe's container can look completely blank.
     if (contentType === "html") {
         const iframe = activeElement.querySelector("iframe");
-        if (iframe) {
-            try {
-                const iframeBody = iframe.contentDocument?.body;
-                if (iframeBody) {
-                    targetElement = iframeBody;
-                }
-            } catch {
-                // Cross-origin or inaccessible iframe — fall back to container
-            }
-        }
+        const doc = iframe?.contentDocument;
+        if (!doc?.body || !doc.body.hasChildNodes())
+            throw new Error(
+                "The preview frame is unavailable or still loading. Inspect again after it renders.",
+            );
+        targetElement = doc.documentElement;
     }
 
     const html2canvas = (await import("html2canvas")).default;
@@ -237,6 +234,14 @@ async function captureScreenshot(
         scale: 1,
         logging: false,
         backgroundColor: "#ffffff",
+        ...(contentType === "html"
+            ? {
+                  windowWidth:
+                      targetElement.ownerDocument.defaultView.innerWidth,
+                  windowHeight:
+                      targetElement.ownerDocument.defaultView.innerHeight,
+              }
+            : {}),
         onclone: (_clonedDoc, clonedElement) => {
             if (clonedElement) {
                 inlineComputedColors(targetElement, clonedElement);
@@ -597,6 +602,7 @@ export async function handleInspectCanvas(toolInfo, context) {
                 `Canvas content of type "${contentType}" is active${current?.title ? ` ("${current.title}")` : ""}.`,
             );
         }
+        if (data.screenshotError) parts.push(data.screenshotError);
         if (data.screenshot) {
             parts.push(
                 `Captured ${data.screenshot.width}x${data.screenshot.height} screenshot.`,
@@ -634,6 +640,9 @@ export async function handleGetCanvasState(toolInfo, context) {
             contentType,
             current: {
                 title: current?.title || current?.filename || null,
+                ...(contentType === "article"
+                    ? { fileStatus: current.fileStatus || "unverified" }
+                    : {}),
                 workspacePath: current?.workspacePath || null,
                 appletId: current?.appletId || null,
                 fileHash: current?.fileHash || null,
@@ -643,7 +652,9 @@ export async function handleGetCanvasState(toolInfo, context) {
             description:
                 contentType === "empty"
                     ? "Canvas is empty or closed."
-                    : `Canvas is showing ${contentType}${current?.workspacePath ? ` at ${current.workspacePath}` : ""}.`,
+                    : contentType === "article"
+                      ? `Article tab at ${current.workspacePath || "an unknown path"}. Workspace file status: ${current.fileStatus || "unverified"}.`
+                      : `Canvas is showing ${contentType}${current?.workspacePath ? ` at ${current.workspacePath}` : ""}.`,
         },
     };
 }

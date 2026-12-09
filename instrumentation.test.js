@@ -4,7 +4,7 @@ import LLM from "./app/api/models/llm";
 import Prompt from "./app/api/models/prompt";
 import App, { APP_TYPES, APP_STATUS } from "./app/api/models/app";
 import User from "./app/api/models/user.mjs";
-import { migrateLLMsToModelIds, seedNativeApps } from "./instrumentation";
+import { migrateLLMsToModelIds, seedNativeApps } from "./instrumentation-node";
 import { BUILT_IN_NATIVE_APPS } from "./app/api/apps/native-apps";
 import config from "./config/index";
 

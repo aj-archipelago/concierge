@@ -1,4 +1,5 @@
 import fs from "fs-extra";
+import { copyLocaleAssets } from "./locale-assets.mjs";
 
 const copyStaticFiles = (sourceDir, destDir) => {
     if (!fs.existsSync(sourceDir)) {
@@ -15,7 +16,6 @@ const copyStaticFiles = (sourceDir, destDir) => {
 };
 
 copyStaticFiles("config/default/public", "public/app");
-copyStaticFiles("config/default/locales", "src/locales");
 
 copyStaticFiles("app.config/public", "public/app");
-copyStaticFiles("app.config/locales", "src/locales");
+copyLocaleAssets("config/default/locales", "app.config/locales", "src/locales");

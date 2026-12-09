@@ -3,6 +3,7 @@
 // Skills provide specialized instructions that can be loaded into chat context on demand
 
 import { APPLET_API_SELECTION } from "../content/appletApiSelection.js";
+import { GENERATED_HTML_DESIGN_GUIDE } from "./generatedHtmlDesign.js";
 import { APPLET_SDK_DOCUMENTATION } from "../content/appletSdkDocumentation.js";
 
 // ============================================================================
@@ -123,7 +124,7 @@ When the user asks for a homepage, launchpad, or launcher applet that opens othe
 
 For generated images, videos, music, or speech, use the Applet SDK media generation layer instead of generic agent chat. Load available models with \`ConciergeSDK.media.models()\`, start work with \`ConciergeSDK.media.create()\` or the convenience wrappers \`createImage()\`, \`createVideo()\`, \`createMusic()\`, and \`createSpeech()\`, then monitor with \`ConciergeSDK.tasks.wait(taskId)\` or \`ConciergeSDK.tasks.get(taskId)\`. Pass Media-page model settings through \`settings\`, \`modelSettings\`, or top-level shortcuts such as \`aspectRatio\`, \`duration\`, \`quality\`, \`lyrics\`, \`voiceName\`, and \`voiceDescription\`. Use completed task \`data.url\`/\`azureUrl\`/\`gcsUrl\`, \`hash\`, or \`blobPath\` as references for follow-up \`media.modify()\` or \`media.combine()\` calls.
 
-For audio/video transcription or timed subtitles, use \`ConciergeSDK.media.transcribe\`, \`ConciergeSDK.media.translateSubtitles\`, and poll \`ConciergeSDK.tasks.get\`; never invent/sample output or use Web Speech. Pass local uploads as \`File\`/\`fileId\`; omit \`modelOption\` for server defaults: xAI + Gemini when enabled, Gemini for YouTube.
+For audio/video transcription or timed subtitles, use \`ConciergeSDK.media.transcribe\`, \`ConciergeSDK.media.translateSubtitles\`, and poll \`ConciergeSDK.tasks.get\`; never invent/sample output or use Web Speech. Pass local uploads as \`File\`/\`fileId\`; omit \`modelOption\` for the configured default transcription model, otherwise xAI + Gemini when enabled (Gemini for YouTube); word-timestamped requests follow it only for MAI-Transcribe-2 or xAI + Gemini.
 
 - Baseline UI: file/URL input, media preview, start, live progress/status, final transcript.
 - Word timestamps: VTT + \`wordTimestamped: true\` + \`highlightWords: true\`; show per-word cue times or inline tags beside words.
@@ -354,7 +355,7 @@ Besides SDK-documented error codes, OAuth may throw: \`POPUP_BLOCKED\`, \`OAUTH_
 |---|---|---|
 | **Image Generation** | Images from text, edits, variations | "Watercolor cat illustration" |
 | **Video Generation** | Short video with audio | "Ocean waves clip" |
-| **Web Search** | Search / browse | "Weather in Doha" |
+| **Web Search** | Search / browse | "Weather in London" |
 | **Code Execution** | Python, Node, shell | "Factorial of 20 in Python" |
 | **File Analysis** | User-uploaded files | "Summarize this CSV" |
 | **File Management** | User file collection | "List my files" |
@@ -378,36 +379,18 @@ const APPLETS_SKILL_CONTENT =
     "\n\n" +
     APPLETS_SKILL_AGENT_SUPPLEMENT;
 
-const APPLETS_SKILL_TAIL = `## Styling Guidelines
+const APPLETS_SKILL_TAIL = `${GENERATED_HTML_DESIGN_GUIDE}
+
+## Styling Guidelines
 
 ### Tailwind CSS
 - Use TailwindCSS v4 browser build: \`<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>\`
 - **Only use standard Tailwind CSS utility classes.** No plugins are available (no @tailwindcss/typography, @tailwindcss/forms, etc.). Do NOT use plugin classes like \`prose\`, \`form-input\`, \`form-select\`, \`aspect-w-*\`. Do NOT use abstract component classes like \`card\`, \`btn\`, \`badge\`, \`alert\` — these don't exist in Tailwind. Compose styles from individual utilities instead.
 - **Put Tailwind utility classes directly on HTML elements. Do NOT use \`@apply\` or invent custom component classes for first-pass applets.** A bad \`@apply\` can prevent Tailwind from generating styles and leave the applet unstyled. If a style cannot be expressed with utilities, write plain CSS in a normal \`<style>\` block.
 
-### Color Scheme
-- **Primary:** sky-500 (sky-600 hover, sky-700 active)
-- **Secondary:** gray-500
-- **Success:** green-500
-- **Warning:** yellow-500
-- **Error:** red-500
-- **Borders:** gray-300 (dark: gray-700)
-
-### Component Recipes
-- **Form elements (input/select/textarea):** \`w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500\`
-- **Buttons:** \`px-4 py-2 bg-sky-500 text-white rounded-md hover:bg-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-2\`
-- **Page layout:** \`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8\`
-- **Cards:** \`bg-white rounded-lg shadow-md border border-gray-200 p-6\`
+### Components
+- Compose controls and layout for the task using the design guidance above. Match a supplied template before choosing defaults. Every custom surface needs paired foreground/background colors and appropriate focus, disabled and error states.
 - **Confirm dialogs:** Build an in-app modal overlay (fixed inset-0 backdrop + centered panel with Cancel/Confirm buttons). Never use \`window.confirm()\`, \`window.alert()\`, or \`window.prompt()\` — native dialogs block canvas inspection tools, may be hard to see inside the iframe, and ignore theme/locale styling.
-- **Corners:** \`rounded-md\`
-- **Shadows:** \`shadow-md\` for subtle elevation
-- **Hover states:** \`hover:bg-sky-50\`
-- **Focus states:** \`focus:ring-2 focus:ring-sky-500\`
-
-### Typography
-- Headings: \`text-lg\` and proper heading hierarchy (h1-h6)
-- Body text: \`text-base\`
-- Captions/labels: \`text-sm\`
 
 ### Icons
 - Use Lucide icons from the local route: \`<img src="/api/icons/icon-name" class="w-5 h-5" />\` (spinal-case names, e.g. \`/api/icons/house\`, \`/api/icons/bar-chart-2\`; use \`loader-circle\` not \`loader-2\`)
@@ -419,7 +402,7 @@ const APPLETS_SKILL_TAIL = `## Styling Guidelines
 
 ### DO:
 - **Always implement actual functionality** — never use placeholders, mock data, or TODO comments. Every UI component must be fully functional and ready for production use.
-- **Thoroughly implement dark mode for EVERY element** — every background, text, border, input, placeholder, shadow, and SVG must have explicit dark mode styles. Do not rely on browser defaults — they will break. Test that ALL text is readable against its background in both light and dark themes. Common mistakes: forgetting dark variants on input fields, table cells, modal overlays, tooltips, dropdown menus, scrollbar tracks, and placeholder text. Use Tailwind \`dark:\` variants or \`html[data-theme="dark"]\` selectors
+- **Implement the requested appearance in both host themes** — use the shared design guide's theme rules, including fixed-appearance templates. Check text, controls, charts and overlays for contrast. Use Tailwind \`dark:\` variants or \`html[data-theme="dark"]\` selectors for adaptive designs.
 - **Support English and Arabic** — use \`ConciergeSDK.locale.getLanguage()\` for copy, prefer logical Tailwind properties (\`text-start\`, \`ms-*\`, \`pe-*\`, \`border-s\`) over hard-coded left/right, and listen for \`concierge-locale-change\` when switching language at runtime
 - **Use Tailwind CSS directly in markup** — compose visual styling from standard utility classes on each element. Keep \`<style type="text/tailwindcss">\` only for the required \`@custom-variant dark\` declaration.
 - **Make it responsive** — use Tailwind responsive classes (\`sm:\`, \`md:\`, \`lg:\`) with actual breakpoints
@@ -485,36 +468,7 @@ When publishing to the app store:
 - Slug must be unique across all published apps.
 - Include a clear description and an appropriate icon.
 
-## Example: Simple Counter Applet
 
-\`\`\`html
-<!DOCTYPE html>
-<html>
-<head>
-    <style type="text/tailwindcss">
-        @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-    </style>
-</head>
-<body class="flex min-h-[200px] items-center justify-center bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
-    <div class="rounded-xl border border-gray-200 bg-gray-50 p-8 text-center shadow-sm dark:border-gray-700 dark:bg-gray-800">
-        <div class="mb-6 text-6xl font-bold text-gray-900 dark:text-white" id="count">0</div>
-        <div class="flex justify-center gap-3">
-            <button class="rounded-lg bg-sky-500 px-6 py-2 font-medium text-white transition-colors hover:bg-sky-600 active:bg-sky-700" onclick="decrement()">-</button>
-            <button class="rounded-lg bg-gray-400 px-6 py-2 font-medium text-white transition-colors hover:bg-gray-500" onclick="reset()">Reset</button>
-            <button class="rounded-lg bg-sky-500 px-6 py-2 font-medium text-white transition-colors hover:bg-sky-600 active:bg-sky-700" onclick="increment()">+</button>
-        </div>
-    </div>
-    <script>
-        let count = 0;
-        const el = document.getElementById('count');
-
-        function increment() { el.textContent = ++count; }
-        function decrement() { el.textContent = --count; }
-        function reset() { count = 0; el.textContent = count; }
-    </script>
-</body>
-    </html>
-\`\`\`
 `;
 
 const APPLETS_SKILL_STYLING = APPLETS_SKILL_TAIL.slice(
@@ -540,6 +494,8 @@ const APPLETS_SKILL_BODY = APPLETS_SKILL_CONTENT + "\n\n" + APPLETS_SKILL_TAIL;
 const ARTICLES_SKILL_BODY = `# Articles Skill
 
 ## What Are Articles?
+
+Use this file workflow when the user requests a Canvas article or edits to an existing article file. If they request prose directly in chat or have a remembered preference against Canvas, deliver the prose in chat without creating or opening an article. For targeted edits, preserve unrelated wording and framing.
 
 Articles are HTML files at **\`/workspace/files/articles/<slug>.html\`** in the user's workspace. The file IS the article — there is no separate registry, no in-memory editor state, no Set* page tools. Every read and every mutation goes through the **workspace shell**. The canvas re-reads the file after each shell write, so the user sees your edits live.
 
@@ -614,6 +570,13 @@ The Article Canvas Context surfaces \`workspacePath\` whenever an article is ope
 
 export const BUILT_IN_SKILLS = [
     {
+        name: "html-design",
+        description:
+            "Design generated HTML reports, previews and applets for Concierge, honoring user templates and design rules. Load before creating or redesigning HTML.",
+        builtIn: true,
+        content: GENERATED_HTML_DESIGN_GUIDE,
+    },
+    {
         name: "applets",
         description:
             "Comprehensive guide for building, editing, and publishing Concierge applets. Load this skill when the user wants to create, modify, debug, or publish an applet, or when working in a workspace that has an applet.",
@@ -637,6 +600,18 @@ export function getBuiltInSkill(name) {
         BUILT_IN_SKILLS.find(
             (skill) => skill.name.toLowerCase() === normalizedName,
         ) || null
+    );
+}
+
+export function resolveSkillName(reference) {
+    if (typeof reference !== "string") return null;
+    const value = reference.trim().toLowerCase();
+    const canonical = value.match(
+        /^(?:\/workspace\/files\/)?skills\/([a-z0-9][a-z0-9-]{0,63})(?:\/skill\.md|\/)?$/,
+    );
+    return (
+        canonical?.[1] ||
+        (/^[a-z0-9][a-z0-9-]{0,63}$/.test(value) ? value : null)
     );
 }
 
@@ -744,7 +719,15 @@ export async function loadSkill(name, { userContextId } = {}) {
         };
     }
 
-    const normalizedName = name.toLowerCase().trim();
+    const normalizedName = resolveSkillName(name);
+    if (!normalizedName) {
+        return {
+            success: false,
+            data: {
+                error: "Use the registered skill name or its skills/<name>/SKILL.md path. Read other workspace files using file tools.",
+            },
+        };
+    }
 
     // Check built-in skills first
     const builtIn = getBuiltInSkill(normalizedName);
@@ -763,12 +746,28 @@ export async function loadSkill(name, { userContextId } = {}) {
     }
 
     // Try to fetch user skill from API
+    const unavailable = {
+        success: false,
+        data: {
+            error: `Instructions for skill "${normalizedName}" are unavailable. Retry the load before applying the skill.`,
+        },
+    };
     try {
         const response = await fetch(
             `/api/skills/${encodeURIComponent(normalizedName)}`,
         );
+        if (response.status === 401 || response.status === 403) {
+            return {
+                success: false,
+                data: {
+                    error: "The current session cannot access this skill.",
+                },
+            };
+        }
         if (response.ok) {
             const skill = await response.json();
+            if (typeof skill.content !== "string" || !skill.content.trim())
+                return unavailable;
             const skillDir = userContextId
                 ? `/workspace/files/skills/${normalizedName}`
                 : null;
@@ -787,8 +786,10 @@ export async function loadSkill(name, { userContextId } = {}) {
                 },
             };
         }
+        if (response.status !== 404) return unavailable;
     } catch (error) {
         console.error("Error fetching user skill:", error);
+        return unavailable;
     }
 
     return {

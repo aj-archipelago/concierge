@@ -1,3 +1,7 @@
+import { getConnectorConfiguration } from "./connector-configuration.mjs";
+import { getRegisteredMcpOAuthClient } from "./mcpOAuth.js";
+import { validateMcpServerUrl } from "./mcpUrlValidation.js";
+
 const DEFAULT_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 const ATLASSIAN_3LO_TOKEN_URL = "https://auth.atlassian.com/oauth/token";
 const ATLASSIAN_MCP_TOKEN_URL = "https://cf.mcp.atlassian.com/v1/token";
@@ -60,8 +64,9 @@ async function refreshAtlassianMcpToken(serverConfig) {
 }
 
 async function refreshAtlassian3loToken(serverConfig) {
-    const clientId = process.env.NEXT_PUBLIC_ATLASSIAN_CLIENT_ID;
-    const clientSecret = process.env.JIRA_CLIENT_SECRET;
+    const {
+        values: { clientId, clientSecret },
+    } = await getConnectorConfiguration("atlassian");
     if (!clientId || !clientSecret) {
         throw new Error("Atlassian OAuth is not configured");
     }
@@ -80,6 +85,42 @@ async function refreshAtlassian3loToken(serverConfig) {
         }),
     });
 
+    return readTokenResponse(response);
+}
+
+async function refreshCustomMcpToken(serverConfig) {
+    const registered = serverConfig.registeredResourceUrl
+        ? await getRegisteredMcpOAuthClient(serverConfig.registeredResourceUrl)
+        : null;
+    if (
+        serverConfig.registeredResourceUrl &&
+        (!registered ||
+            registered.clientId !== serverConfig.mcpClientId ||
+            registered.tokenEndpoint !== serverConfig.oauthTokenEndpoint)
+    )
+        throw new Error(
+            "Registered MCP OAuth configuration changed; reconnect",
+        );
+    const endpoint = validateMcpServerUrl(serverConfig.oauthTokenEndpoint);
+    if (!endpoint.ok) throw new Error("OAuth token endpoint is not allowed");
+    const response = await fetch(endpoint.url, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+        headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+        },
+        body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: serverConfig.refreshToken,
+            client_id: serverConfig.mcpClientId,
+            resource: serverConfig.url,
+            ...(registered?.clientSecret
+                ? { client_secret: registered.clientSecret }
+                : {}),
+        }).toString(),
+    });
     return readTokenResponse(response);
 }
 
@@ -120,7 +161,12 @@ export async function refreshMcpServerConfig(
         normalizedKey === "atlassian_api" ||
         isAtlassianUrl(serverConfig.url);
 
-    if (!isAtlassian) {
+    const isCustomOAuth =
+        normalizedKey.startsWith("custom-") &&
+        serverConfig.authType === "oauth2" &&
+        serverConfig.mcpClientId &&
+        serverConfig.oauthTokenEndpoint;
+    if (!isAtlassian && !isCustomOAuth) {
         return {
             refreshed: false,
             reason: "unsupported_server",
@@ -129,9 +175,11 @@ export async function refreshMcpServerConfig(
     }
 
     try {
-        const tokenData = serverConfig.mcpClientId
-            ? await refreshAtlassianMcpToken(serverConfig)
-            : await refreshAtlassian3loToken(serverConfig);
+        const tokenData = !isAtlassian
+            ? await refreshCustomMcpToken(serverConfig)
+            : serverConfig.mcpClientId
+              ? await refreshAtlassianMcpToken(serverConfig)
+              : await refreshAtlassian3loToken(serverConfig);
         const config = buildRefreshedServerConfig(serverConfig, tokenData, now);
         console.log(
             `${logPrefix} refreshed ${serverKey} token; expiresAt=${config.expiresAt ? new Date(config.expiresAt).toISOString() : "none"}`,
@@ -156,6 +204,7 @@ export async function refreshExpiringMcpServersForUser(
         logPrefix = "[MCP:refresh]",
         refreshWindowMs = DEFAULT_REFRESH_WINDOW_MS,
         now = Date.now(),
+        allowServer = () => true,
     } = {},
 ) {
     const mcpServers =
@@ -167,7 +216,10 @@ export async function refreshExpiringMcpServersForUser(
     let modified = false;
 
     for (const [serverKey, serverConfig] of Object.entries(mcpServers)) {
-        if (serverKey === "atlassian_api") {
+        if (
+            serverKey === "atlassian_api" ||
+            !allowServer(serverKey, serverConfig)
+        ) {
             continue;
         }
 

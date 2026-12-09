@@ -4,6 +4,11 @@ export const TASK_INFO = {
         displayName: "Assistant work",
         isRetryable: false,
     },
+    "file-review": {
+        displayNameKey: "task_type_file_review",
+        displayName: "File review",
+        isRetryable: true,
+    },
     "video-translate": {
         displayNameKey: "task_type_video_translate",
         displayName: "Video translation",

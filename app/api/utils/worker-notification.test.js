@@ -3,6 +3,9 @@ import {
     buildWorkerMessage,
     notifyWorkerAlert,
 } from "./worker-notification.mjs";
+jest.mock("node:timers/promises", () => ({
+    setTimeout: jest.fn().mockResolvedValue(),
+}));
 const hook =
     "https://chat.googleapis.com/v1/spaces/worker-test/messages?key=test&token=test";
 const originalEnv = { ...process.env };

@@ -77,7 +77,7 @@ export async function GET(request, { params }) {
 
         const query = {
             owner: ownerId,
-            type: AUTOMATION_TASK_TYPE,
+            type: { $in: [AUTOMATION_TASK_TYPE, "published-task-run"] },
             automationRefId: automation._id,
         };
 
@@ -93,7 +93,7 @@ export async function GET(request, { params }) {
             const windowSize = Math.min(1200, page * limit * 10 + 200);
             const recent = await Task.find({
                 owner: ownerId,
-                type: AUTOMATION_TASK_TYPE,
+                type: { $in: [AUTOMATION_TASK_TYPE, "published-task-run"] },
             })
                 .sort({ createdAt: -1 })
                 .limit(windowSize)

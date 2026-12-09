@@ -28,9 +28,19 @@ function isMobileViewport() {
  * plus a tooltip card with navigation. Steps with no target render as a
  * centered dialog. Missing (optional) targets auto-advance.
  */
-export default function TourOverlay() {
-    const { isActive, currentStep, index, steps, next, back, endTour } =
-        useTour();
+export default function TourOverlay({ blocked = false }) {
+    const {
+        isActive: tourActive,
+        currentStep,
+        index,
+        steps,
+        next,
+        back,
+        endTour,
+    } = useTour();
+    // Preserve the requested tour, but do not render, move focus, resolve
+    // targets, or handle keys while a prerequisite dialog is open.
+    const isActive = tourActive && !blocked;
     const { t } = useTranslation();
     const { direction = "ltr" } = useContext(LanguageContext) || {};
 
@@ -188,18 +198,53 @@ export default function TourOverlay() {
         const onKey = (e) => {
             if (e.key === "Escape") {
                 e.preventDefault();
-                endTour({ completed: false });
-            } else if (e.key === "ArrowRight") {
+                endTour({ completed: true });
+            } else if (
+                e.key === (direction === "rtl" ? "ArrowLeft" : "ArrowRight")
+            ) {
                 e.preventDefault();
                 next();
-            } else if (e.key === "ArrowLeft") {
+            } else if (
+                e.key === (direction === "rtl" ? "ArrowRight" : "ArrowLeft")
+            ) {
                 e.preventDefault();
                 back();
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [isActive, next, back, endTour]);
+    }, [isActive, next, back, endTour, direction]);
+
+    useEffect(() => {
+        if (!isActive || !mounted) return undefined;
+        const previous = document.activeElement;
+        tooltipRef.current?.focus();
+        const trapFocus = (event) => {
+            if (event.key !== "Tab") return;
+            const buttons = tooltipRef.current?.querySelectorAll(
+                "button:not(:disabled), a[href]",
+            );
+            if (!buttons?.length) return;
+            const first = buttons[0];
+            const last = buttons[buttons.length - 1];
+            if (
+                event.shiftKey &&
+                (document.activeElement === first ||
+                    document.activeElement === tooltipRef.current)
+            ) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+        window.addEventListener("keydown", trapFocus);
+        return () => {
+            window.removeEventListener("keydown", trapFocus);
+            if (previous?.isConnected) previous.focus?.();
+        };
+    }, [isActive, mounted]);
 
     if (!mounted || !isActive || !currentStep) return null;
 
@@ -214,7 +259,7 @@ export default function TourOverlay() {
     })();
 
     const tooltipClass = [
-        "pointer-events-auto w-[calc(100vw-1.5rem)] max-w-sm rounded-2xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-700 dark:bg-gray-800",
+        "pointer-events-auto max-h-[calc(100dvh-1.5rem)] overflow-y-auto w-[calc(100vw-1.5rem)] max-w-sm rounded-2xl border border-gray-200 bg-white p-4 shadow-xl outline-none dark:border-gray-700 dark:bg-gray-800",
         pos?.sheet
             ? "fixed inset-x-3 bottom-3"
             : pos?.centered || !pos
@@ -260,6 +305,7 @@ export default function TourOverlay() {
 
             <div
                 ref={tooltipRef}
+                tabIndex={-1}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="tour-step-title"
@@ -275,8 +321,8 @@ export default function TourOverlay() {
                     </span>
                     <button
                         type="button"
-                        onClick={() => endTour({ completed: false })}
-                        className="text-xs text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+                        onClick={() => endTour({ completed: true })}
+                        className="min-h-10 px-2 text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
                     >
                         {t("Skip")}
                     </button>
@@ -295,7 +341,7 @@ export default function TourOverlay() {
                         <button
                             type="button"
                             onClick={back}
-                            className="inline-flex h-9 items-center rounded-lg border border-gray-200 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
+                            className="inline-flex min-h-10 items-center rounded-lg border border-gray-200 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
                         >
                             {t("Back")}
                         </button>
@@ -303,7 +349,7 @@ export default function TourOverlay() {
                     <button
                         type="button"
                         onClick={next}
-                        className="inline-flex h-9 items-center rounded-lg bg-sky-600 px-3 text-sm font-medium text-white hover:bg-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        className="inline-flex min-h-10 items-center rounded-lg bg-sky-600 px-3 text-sm font-medium text-white hover:bg-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:bg-sky-700 dark:hover:bg-sky-600"
                     >
                         {isLast ? t("Finish") : t("Next")}
                     </button>

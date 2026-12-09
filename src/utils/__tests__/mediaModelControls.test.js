@@ -1,4 +1,7 @@
-import { buildMediaModelControls } from "../mediaModelControls";
+import {
+    buildMediaDurationOptions,
+    buildMediaModelControls,
+} from "../mediaModelControls";
 
 describe("buildMediaModelControls", () => {
     test("derives caller-facing controls from Media-page option families", () => {
@@ -124,4 +127,24 @@ describe("buildMediaModelControls", () => {
             },
         ]);
     });
+});
+
+test("duration choices keep the provider value and localize named options", () => {
+    const durations = [{ value: -1, label: "Auto" }, 1, 5];
+    const options = buildMediaDurationOptions(durations, (label) =>
+        label === "Auto" ? "تلقائي" : label,
+    );
+    expect(options).toEqual([
+        { value: -1, label: "تلقائي" },
+        { value: 1, label: "1s" },
+        { value: 5, label: "5s" },
+    ]);
+    expect(
+        buildMediaModelControls({ availableDurations: durations })[0].options,
+    ).toEqual([
+        { value: -1, label: "Auto" },
+        { value: 1, label: "1s" },
+        { value: 5, label: "5s" },
+    ]);
+    expect(durations[0]).toEqual({ value: -1, label: "Auto" });
 });

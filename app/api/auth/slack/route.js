@@ -1,3 +1,4 @@
+import { getConnectorConfiguration } from "../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../utils/auth";
 import crypto from "crypto";
@@ -39,7 +40,10 @@ export async function GET(request) {
             );
         }
 
-        const clientId = process.env.SLACK_CLIENT_ID;
+        const providerConfig = await getConnectorConfiguration("slack");
+        const clientId = providerConfig.enabled
+            ? providerConfig.values.clientId
+            : null;
         if (!clientId) {
             console.error("SLACK_CLIENT_ID is not configured");
             return NextResponse.redirect(

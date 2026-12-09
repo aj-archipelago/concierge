@@ -101,9 +101,8 @@ it("changes the current colleague, then returns to the personal entity when its 
     fireEvent.click(
         screen.getByRole("button", { name: "thinkingControl.choose Rowan" }),
     );
-    fireEvent.change(screen.getByLabelText("Model"), {
-        target: { value: "model-a" },
-    });
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: /Model A/ }));
     await waitFor(() =>
         expect(save).toHaveBeenCalledWith({
             id: "rowan",
@@ -133,3 +132,40 @@ it("opens profile Settings from the footer gear", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(openPortal).toHaveBeenCalledWith("profile");
 });
+
+it("keeps a new choice visible through a slow save and stale entity props", async () => {
+    let finish;
+    save.mockImplementation(
+        () =>
+            new Promise((resolve) => {
+                finish = resolve;
+            }),
+    );
+    const { rerender } = render(
+        <CurrentEntityProvider>
+            <Surface id="rowan" />
+            <Footer />
+        </CurrentEntityProvider>,
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: "thinkingControl.choose Rowan" }),
+    );
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: /Model A/ }));
+    expect(screen.getByLabelText("Model")).toHaveTextContent("Model A");
+    rerender(
+        <CurrentEntityProvider>
+            <Surface id="rowan" />
+            <Footer />
+        </CurrentEntityProvider>,
+    );
+    expect(screen.getByLabelText("Model")).toHaveTextContent("Model A");
+    finish({ ...entities[1], model: "model-a" });
+    await waitFor(() =>
+        expect(screen.getByLabelText("Model")).toHaveTextContent("Model A"),
+    );
+});
+
+jest.mock("../../../app/queries/modelPerformance", () => ({
+    useModelPerformance: () => ({ data: {} }),
+}));

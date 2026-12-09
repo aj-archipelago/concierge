@@ -53,7 +53,11 @@ export function applyFileMetadata(file, fileMetadata = {}) {
         ...file,
         ...metadata,
         _fileMetadata: metadata,
-        _mediaItem: metadata._mediaItem || file._mediaItem,
+        // Catalog metadata is a display summary, not a replacement for the
+        // media record used by delete, move and download actions.
+        _mediaItem: file._mediaItem
+            ? { ...metadata._mediaItem, ...file._mediaItem }
+            : metadata._mediaItem,
         displayFilename:
             file.displayFilename ||
             metadata.displayFilename ||

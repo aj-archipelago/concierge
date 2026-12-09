@@ -40,7 +40,7 @@ Every card has **Card options** at the upper end of the card: the right in Engli
 - Open the app or report.
 - Switch an app between **Show as shortcut** and **Use on Home**.
 - Switch a report between **Show summary** and **Show full card**.
-- **Edit** the app or report, or **Remove from Home**.
+- **Discuss with agent** to change an app you own or can edit, **Edit** a report, or **Remove from Home**.
 
 Report cards also offer **Run now** for tasks or **Refresh** for older reports. The update time is a status label. A failed refresh keeps the previous report available.
 
@@ -50,13 +50,23 @@ Choose **Arrange** to move cards and groups, rename groups, or change how cards 
 
 ### Edit an app or report
 
-Choose **Edit** from a card’s menu. App editing opens chat beside the preview. Shortcuts open the full-page draft; apps used directly on Home open their Home view. Save your changes in the editor before choosing **Close**. Returning to Home does not save an unfinished preview. **Clear chat** clears the editor conversation.
+Choose **Discuss with agent** from an app’s menu or its speech-bubble button. It opens a normal saved chat with the app in Canvas. Returning to the same app resumes your own discussion, including on another device. Other editors have their own conversations. The same action is available on a custom Home page, an open app, and editable apps in the app library.
+
+Shortcuts open **Full page**; Home tiles open **Home widget**. Switch between them in Canvas. On mobile, use the Chat and Canvas tabs. Full-page draft changes appear on a custom Home immediately; **Save** creates a version and **Publish** updates the app link. Widget regeneration previews stay unsaved until you choose **Save widget**, which updates the shared widget for everyone using the app. Use the normal chat controls to clear or delete the conversation. Deleting it starts a fresh discussion the next time you open the app.
 
 A report’s **Edit** dialog lets you change its title. Older prompt-based reports also let you change their instructions. They use your interface language unless the instructions request another language. To change a task’s schedule or instructions, use its **Edit task** link.
 
+### Regenerate a widget
+
+If you own an app or have shared editor access, use **Regenerate widget** (the circular arrow) in its Home tile header. Concierge builds a new design from the full app and checks its layout in English and Arabic, light and dark, including narrow phone widths. Your current widget stays in place while it works.
+
+Review the result, then choose **Save widget**, **Try another design**, or **Keep current widget**. Closing the preview leaves your saved widget unchanged. A generation or save failure also keeps the previous widget. Saving replaces the shared widget for everyone using that app; it does not change the full-page app. For specific changes, use **Discuss with agent** instead.
+
 ### Use a custom home page
 
-Choose **Custom home page** to replace the card layout with a single app. On that page, **Use standard Home** returns to your cards. You can also set an app as Home from the app library.
+Suggested ideas use supported workflows and say what you provide, such as pasted text or an uploaded CSV. You can also describe your own idea. Concierge checks the required inputs before building and reviews the result before setting it as Home. If a required data source is unavailable, it explains the gap and offers alternatives. Choose an alternative to put it in the prompt, then select **Generate & Set as Home**. Your current Home stays in place if generation or review fails.
+
+Choose **Custom home page** to replace the card layout with a single app. On that page, **Discuss with agent** lets owners and editors request changes, and **Use standard Home** returns to your cards. You can also set an app as Home from the app library.
 
 If rebuilding an existing digest fails, its last saved report stays visible and the task reports the generation error. Edit a missing or empty prompt before rebuilding.
 
@@ -64,4 +74,12 @@ Existing digest cards keep their latest saved report while a refresh waits or ru
 
 Digest refreshes preserve cards you edit or remove while a report is being generated. Large source collections retain their full citation text when saved and reopened.
 
-Choose **Take a tour** in the Home header whenever you want a walkthrough.
+The first-visit Home tour waits until you have accepted the Terms of Service. Choose **Take a tour** in the Home header whenever you want to replay it.
+
+Your saved sidebar pin and chat-panel position return when the page loads in the same browser. Reloading does not reset those choices.
+
+Arabic pages open with a right-to-left layout. You can change the interface language in Settings.
+
+### When a refresh fails
+
+A report keeps its last successful content and date if the latest refresh fails, and shows a notice that you are viewing the previous report. Temporary connection loss can reconnect to the same generation without starting a second request. The original time limit still applies.

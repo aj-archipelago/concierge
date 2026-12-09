@@ -107,6 +107,7 @@ async function proxyMediaHelper(request) {
             headers: response.headers,
         });
     } catch (error) {
+        if (request.signal.aborted) return new Response(null, { status: 499 });
         console.error("Failed to proxy media-helper request:", error);
         return NextResponse.json(
             { success: false, message: "Media helper request failed" },

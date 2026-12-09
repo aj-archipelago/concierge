@@ -29,6 +29,7 @@ describe("custom MCP callback correlation", () => {
             new URLSearchParams("code=test&state=custom_mcp_test"),
         );
         global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
             json: async () => ({
                 success: true,
                 serverId: "custom-example",

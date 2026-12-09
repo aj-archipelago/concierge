@@ -1,33 +1,66 @@
-import User from "../models/user";
+import {
+    fetchAppletModelMetadata,
+    findAllowedModel,
+    resolveAppletReasoningEffort,
+} from "../applet/model-utils.js";
+import { getCurrentUser } from "../utils/auth.js";
 import mongoose from "mongoose";
 import { getClient, SYS_ENTITY_UPDATE } from "../utils/cortex-client.js";
 
 export async function POST(req) {
     try {
+        const user = await getCurrentUser(false);
+        if (!user)
+            return Response.json(
+                { error: "Authentication required" },
+                { status: 401 },
+            );
         const body = await req.json();
+        // Older clients send identity fields. They may confirm, never select,
+        // the signed-in principal or change the memory/storage namespace.
+        if (
+            (body.userId !== undefined && body.userId !== user.userId) ||
+            (body.contextId !== undefined && body.contextId !== user.contextId)
+        ) {
+            return Response.json(
+                { error: "Cannot change account identity" },
+                { status: 403 },
+            );
+        }
 
         const {
-            userId,
-            contextId,
             aiMemorySelfModify,
             aiName,
             agentModel,
             useCustomEntities,
-            reasoningEffort,
+            reasoningEffort: requestedReasoningEffort,
         } = body;
 
         if (!mongoose.connection.readyState) {
             throw new Error("Database is not connected");
         }
 
-        let user = await User.findOne({ userId: userId });
-
         if (user) {
+            let reasoningEffort = requestedReasoningEffort;
+            if (reasoningEffort !== undefined && reasoningEffort !== null) {
+                const metadata = await fetchAppletModelMetadata(getClient());
+                const model = findAllowedModel(
+                    metadata,
+                    agentModel || user.agentModel || metadata.defaultModel,
+                );
+                reasoningEffort = model
+                    ? resolveAppletReasoningEffort(model, reasoningEffort)
+                    : null;
+                if (!reasoningEffort)
+                    return Response.json(
+                        {
+                            error: "Invalid reasoning effort for the selected model",
+                        },
+                        { status: 400 },
+                    );
+            }
             if (aiMemorySelfModify !== undefined) {
                 user.aiMemorySelfModify = aiMemorySelfModify;
-            }
-            if (contextId !== undefined) {
-                user.contextId = contextId;
             }
             if (aiName !== undefined) {
                 user.aiName = aiName;
@@ -82,7 +115,7 @@ export async function POST(req) {
             await user.save();
             return Response.json({ status: "success" });
         } else {
-            throw new Error(`User with id ${userId} not found`);
+            throw new Error("User not found");
         }
     } catch (error) {
         console.error(

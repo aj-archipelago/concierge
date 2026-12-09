@@ -13,6 +13,8 @@ import { reconcileAssistantMessages } from "../app/api/utils/assistant-coordinat
 import { Queue, Worker } from "bullmq";
 import { getRedisConnection } from "../app/api/utils/redis.mjs";
 import { createBackgroundTask } from "../app/api/utils/tasks.js";
+import Task from "../app/api/models/task.mjs";
+import { BACKGROUND_RUNTIME_ERROR } from "../app/api/utils/background-policy.mjs";
 import Automation from "../app/api/models/automation.js";
 import {
     AUTOMATION_TASK_TYPE,
@@ -28,7 +30,7 @@ const SCHEDULER_TICK_JOB = "automation-scheduler-tick";
 const SCHEDULER_REPEAT = { every: 60 * 1000 };
 
 /** Exclude manual schedules and docs without a runnable frequency */
-const SCHEDULED_FREQUENCIES = ["hourly", "daily", "weekly", "files"];
+const SCHEDULED_FREQUENCIES = ["hourly", "daily", "weekly", "files", "once"];
 
 const connection = getRedisConnection();
 const queue = new Queue(QUEUE_NAME, { connection });
@@ -51,14 +53,23 @@ export async function enqueueDueAutomation(automation, logger) {
         nextRunAt: automation.nextRunAt,
     });
     const advance = (fields = {}) =>
-        releaseAutomationDispatch(claimed, { nextRunAt, ...fields });
+        releaseAutomationDispatch(claimed, {
+            nextRunAt,
+            ...(claimed?.schedule?.frequency === "once"
+                ? { enabled: false }
+                : {}),
+            ...fields,
+        });
 
     if (!claimed) {
         return;
     }
 
     if (await hasActiveRun(claimed)) {
-        await advance();
+        // A one-time appointment must survive an overlapping manual run.
+        if (claimed.schedule.frequency === "once")
+            await releaseAutomationDispatch(claimed);
+        else await advance();
         logger.log(`Skipped automation ${claimed._id}; run already active`);
         return;
     }
@@ -106,11 +117,48 @@ export async function enqueueDueAutomation(automation, logger) {
             }
         }
     } catch (error) {
-        await advance({ watchError: error.message });
+        // Keep one-time work due until its assistant is available again.
+        if (claimed.schedule.frequency === "once")
+            await releaseAutomationDispatch(claimed, {
+                watchError: error.message,
+            });
+        else await advance({ watchError: error.message });
         logger.log(`Skipped colleague task ${claimed._id}: ${error.message}`);
         return;
     }
     try {
+        if (claimed.schedule.frequency !== "once") {
+            const recent = await Task.find({
+                owner: claimed.owner,
+                automationRefId: claimed._id,
+            })
+                .sort({ createdAt: -1 })
+                .limit(3)
+                .select(
+                    "status statusText automation.trigger lastHeartbeat updatedAt",
+                );
+            if (
+                recent.length === 3 &&
+                recent.every(
+                    (run) =>
+                        run.status === "failed" &&
+                        run.automation?.trigger === "scheduled" &&
+                        run.statusText === BACKGROUND_RUNTIME_ERROR,
+                )
+            ) {
+                const retryAt = new Date(
+                    +(recent[0].lastHeartbeat || recent[0].updatedAt) +
+                        6 * 3600000,
+                );
+                if (retryAt > now) {
+                    await advance({
+                        nextRunAt: retryAt,
+                        timeoutBackoffUntil: retryAt,
+                    });
+                    return;
+                }
+            }
+        }
         await createBackgroundTask({
             userId: claimed.owner,
             type: AUTOMATION_TASK_TYPE,
@@ -137,6 +185,8 @@ export async function enqueueDueAutomation(automation, logger) {
 
         await advance({
             lastEnqueuedAt: now,
+            timeoutBackoffUntil: null,
+            watchError: null,
             ...(fingerprint
                 ? {
                       watchFingerprint: fingerprint,
@@ -220,19 +270,32 @@ async function ensureRepeatableJob() {
     }
 }
 
+export async function runSchedulerTick(logger) {
+    let handoffError;
+    await reconcileAssistantMessages().catch((error) => {
+        handoffError = error;
+        logger.log(`Assistant handoff delivery: ${error.message}`);
+    });
+    // Keep ordinary schedules and inbox delivery moving if reconciliation fails.
+    await enqueueDueAutomations(logger);
+    await deliverColleagueMessages().catch((error) =>
+        logger.log(`Colleague inbox delivery: ${error.message}`),
+    );
+    if (handoffError) {
+        throw new Error(
+            "Assistant handoff delivery failed; pending work will be retried.",
+            { cause: handoffError },
+        );
+    }
+}
+
 const consumer = managedWorker(() => {
     const worker = new Worker(
         QUEUE_NAME,
         async (job) => {
             await ensureDbConnection();
             const logger = new Logger(job, queue);
-            await reconcileAssistantMessages().catch((error) =>
-                logger.log(`Assistant handoff delivery: ${error.message}`),
-            );
-            await enqueueDueAutomations(logger);
-            await deliverColleagueMessages().catch((error) =>
-                logger.log(`Colleague inbox delivery: ${error.message}`),
-            );
+            await runSchedulerTick(logger);
         },
         { connection, autorun: false, concurrency: 1 },
     );

@@ -1,4 +1,5 @@
 import { Menu, Transition } from "@headlessui/react";
+import Link from "next/link";
 import { Fragment, useContext } from "react";
 import classNames from "../../app/utils/class-names";
 import { LanguageContext } from "../contexts/LanguageProvider";
@@ -98,6 +99,22 @@ export default function ProfileDropdown({
                                         {t("Settings")}
                                     </a>
                                 </div>
+                            )}
+                        </Menu.Item>
+                    </div>
+                    <div className="py-1">
+                        <Menu.Item>
+                            {({ active }) => (
+                                <Link
+                                    href="/companion"
+                                    className={classNames(
+                                        "flex min-h-10 items-center px-4 py-2 text-sm text-gray-700 dark:text-gray-300",
+                                        active &&
+                                            "bg-gray-100 dark:bg-gray-700",
+                                    )}
+                                >
+                                    {t("Get Concierge Companion")}
+                                </Link>
                             )}
                         </Menu.Item>
                     </div>

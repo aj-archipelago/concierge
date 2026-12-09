@@ -1,5 +1,6 @@
 // Stable navigation labels also cover loading, empty and error states.
 const titles = [
+    ["/admin/connectors", "connector_admin_title"],
     ["/admin/sdk-playground", "SDK Playground"],
     ["/admin/style-guides", "Style Guides"],
     ["/admin/feedback", "Feedback"],
@@ -10,6 +11,8 @@ const titles = [
     ["/home", "Home"],
     ["/chat", "Chat history"],
     ["/teams", "teams.title"],
+    ["/tasks", "colleagues.title"],
+    ["/assistants", "colleagues.team"],
     ["/colleagues", "colleagues.title"],
     ["/automations", "colleagues.title"],
     ["/files", "Files"],
@@ -29,6 +32,8 @@ const titles = [
     ["/help", "Help & Updates"],
     ["/privacy", "Privacy Policy"],
     ["/code", "Connectors"],
+    ["/connectors", "Connectors"],
+    ["/companion", "Concierge Companion"],
     ["/debug", "Debug"],
     ["/auth", "Sign in"],
 ];

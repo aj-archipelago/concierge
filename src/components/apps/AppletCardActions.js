@@ -6,6 +6,7 @@ import {
     Home,
     LayoutGrid,
     MoreVertical,
+    MessageSquare,
     PanelLeft,
     Share2,
     Trash2,
@@ -20,9 +21,11 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import useOpenAppletDiscussion from "../../hooks/useOpenAppletDiscussion";
 import ShareDialog from "@/components/share/ShareDialog";
 import { useShareSettings } from "@/components/share/useShareSettings";
 import { isShareActive } from "@/components/share/shareUtils";
+import { canDiscussApplet } from "./AppletDiscussionAction";
 
 export function useAppletCardInteractionLock(releaseDelay = 220) {
     const [isInteractionHeld, setIsInteractionHeld] = useState(false);
@@ -87,6 +90,8 @@ export function AppletCardMenu({
 }) {
     const { t } = useTranslation();
     const [shareOpen, setShareOpen] = useState(false);
+    const { openDiscussion, isOpening } = useOpenAppletDiscussion();
+    const canDiscuss = applet.type === "canvas" && canDiscussApplet(applet);
     const canShare = Boolean(applet.canDelete && applet._id);
     const hasPreloadedShareState = typeof applet.isSharedOut === "boolean";
     const { data: shareData, isShared: fetchedIsShared } = useShareSettings(
@@ -115,6 +120,7 @@ export function AppletCardMenu({
         applet.type === "canvas" && Boolean(onToggleInstall);
     const showDelete = Boolean(applet.canDelete && onDelete);
     const hasMenu =
+        canDiscuss ||
         showEditMetadata ||
         showHomeControls ||
         showSidebarToggle ||
@@ -144,6 +150,19 @@ export function AppletCardMenu({
                 <DropdownMenuContent
                     align={direction === "rtl" ? "start" : "end"}
                 >
+                    {canDiscuss && (
+                        <DropdownMenuItem
+                            className="min-h-10 gap-2"
+                            disabled={isOpening}
+                            onClick={() => {
+                                onActionStart?.();
+                                void openDiscussion(applet);
+                            }}
+                        >
+                            <MessageSquare className="h-4 w-4" />
+                            {t("Discuss with agent")}
+                        </DropdownMenuItem>
+                    )}
                     {showEditMetadata && (
                         <DropdownMenuItem
                             onClick={() => runMenuAction(onEditMetadata)}

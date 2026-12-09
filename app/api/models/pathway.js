@@ -28,6 +28,7 @@ const pathwaySchema = new mongoose.Schema({
 // create index on user
 pathwaySchema.index({ owner: 1 });
 pathwaySchema.index({ createdAt: -1 });
+pathwaySchema.index({ updatedAt: -1 });
 
 // Create the User model from the schema
 const Pathway =

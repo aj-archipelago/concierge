@@ -1,3 +1,8 @@
+import { readConnectorAdministration } from "./connector-admin-store.mjs";
+import {
+    mcpServerEnabled,
+    resolveConnectorProvider,
+} from "./connector-configuration.mjs";
 import {
     FEATURED_PRESET_IDS,
     MCP_PRESETS,
@@ -9,7 +14,11 @@ async function resolveAtlassianCloudId({ user, mcpServers, logPrefix }) {
     const atlassian = mcpServers?.atlassian;
     if (!atlassian) return;
 
-    if (atlassian?.headers?.Authorization && !atlassian.cloudId) {
+    if (
+        !atlassian.mcpClientId &&
+        atlassian.headers?.Authorization &&
+        !atlassian.cloudId
+    ) {
         try {
             const resourcesRes = await fetch(
                 "https://api.atlassian.com/oauth/token/accessible-resources",
@@ -57,10 +66,17 @@ export async function buildMcpAgentConfigForUser(
         logPrefix = "[MCP:agent]",
         headless = false,
         includeAvailableServers = !headless,
+        entity = null,
+        allowedServerKeys = null,
     } = {},
 ) {
+    const administration = await readConnectorAdministration();
+    const enabled = (key, server) =>
+        (!allowedServerKeys || allowedServerKeys.includes(key)) &&
+        mcpServerEnabled(key, server, administration);
     const refreshResult = await refreshExpiringMcpServersForUser(user, {
         logPrefix,
+        allowServer: enabled,
     });
     const unavailableServerKeys = new Set(
         refreshResult.unavailableServers.map((server) => server.serverKey),
@@ -69,6 +85,10 @@ export async function buildMcpAgentConfigForUser(
         refreshResult.mcpServers && typeof refreshResult.mcpServers === "object"
             ? { ...refreshResult.mcpServers }
             : {};
+
+    for (const [key, server] of Object.entries(mcpServers)) {
+        if (!enabled(key, server)) delete mcpServers[key];
+    }
 
     // atlassian_api is a service-token alias, not a Cortex MCP server.
     if (mcpServers?.atlassian_api) {
@@ -85,7 +105,12 @@ export async function buildMcpAgentConfigForUser(
     for (const [key, server] of Object.entries(mcpServers)) {
         if (server?.type === "local-companion") delete mcpServers[key];
     }
-    Object.assign(mcpServers, await localMcpConfigForUser(user, { headless }));
+    Object.assign(
+        mcpServers,
+        allowedServerKeys
+            ? {}
+            : await localMcpConfigForUser(user, { headless, entity }),
+    );
 
     const mcpServerKeys = mcpServers ? Object.keys(mcpServers) : [];
     console.log(
@@ -102,6 +127,13 @@ export async function buildMcpAgentConfigForUser(
         await resolveAtlassianCloudId({ user, mcpServers, logPrefix });
     }
 
+    // Only transport credentials leave Concierge for a published invocation.
+    if (allowedServerKeys) {
+        for (const key of Object.keys(mcpServers)) {
+            const { url, type, headers } = mcpServers[key];
+            mcpServers[key] = { url, type, headers };
+        }
+    }
     const mcpConfig =
         mcpServers && Object.keys(mcpServers).length > 0
             ? JSON.stringify(mcpServers)
@@ -115,16 +147,19 @@ export async function buildMcpAgentConfigForUser(
 
     const connectedKeys = new Set(mcpServerKeys);
     const availableServers = includeAvailableServers
-        ? FEATURED_PRESET_IDS.filter((id) => !connectedKeys.has(id)).map(
-              (id) => {
-                  const preset = MCP_PRESETS[id];
-                  return {
-                      id: preset.id,
-                      name: preset.name,
-                      description: preset.description,
-                  };
-              },
-          )
+        ? FEATURED_PRESET_IDS.filter(
+              (id) =>
+                  !connectedKeys.has(id) &&
+                  resolveConnectorProvider(id, administration).available,
+          ).map((id) => {
+              const preset = MCP_PRESETS[id];
+              return {
+                  id: preset.id,
+                  name: preset.name,
+                  description: preset.description,
+                  connectUrl: "/connectors",
+              };
+          })
         : [];
 
     return {

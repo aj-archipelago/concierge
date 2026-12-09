@@ -3,6 +3,15 @@ import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import ColleagueAutomations from "./ColleagueAutomations";
 
+jest.mock("../../App", () => ({
+    AuthContext: require("react").createContext({ user: {} }),
+}));
+jest.mock("@tanstack/react-query", () => ({
+    useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
+jest.mock("../../hooks/useAssistantTeams", () => ({
+    useAssistantTeams: () => ({ data: { pages: [{ teams: [] }] } }),
+}));
 const mockReplace = jest.fn();
 jest.mock("../teams/TeamJobsList", () => () => null);
 jest.mock("../../contexts/LanguageProvider", () => ({
@@ -110,12 +119,11 @@ beforeEach(() => {
     mockPathname = "/colleagues";
 });
 
-it("opens with recent work in time order and leaves reports closed and unread", () => {
+it("opens with all saved work and leaves reports closed and unread", () => {
     render(<ColleagueAutomations {...props} />);
     const rows = screen.getAllByRole("listitem");
-    expect(rows[0]).toHaveTextContent("Already reviewed");
-    expect(rows[1]).toHaveTextContent("Noor report");
-    expect(screen.queryByText("Old research")).not.toBeInTheDocument();
+    expect(rows).toHaveLength(4);
+    expect(screen.getByText("Old research")).toBeInTheDocument();
     expect(screen.queryByTestId("results")).not.toBeInTheDocument();
     expect(
         screen.getByRole("button", { name: /Legacy brief/ }),
@@ -142,15 +150,12 @@ it("filters personal tasks including legacy assignments", () => {
     ).not.toBeInTheDocument();
 });
 
-it("opens one report separately and marks only that task read", () => {
+it("opens one report separately and automatically marks only that task read", () => {
     mockSearch = "automation=noor-task";
     render(<ColleagueAutomations {...props} />);
     expect(screen.getByTestId("results")).toHaveTextContent("noor-task");
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
-    expect(markRead).not.toHaveBeenCalled();
-    fireEvent.click(
-        screen.getByRole("button", { name: "colleagues.markResultRead" }),
-    );
+    expect(markRead).toHaveBeenCalledTimes(1);
     expect(markRead).toHaveBeenCalledWith(automations[2]);
 });
 

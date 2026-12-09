@@ -1,4 +1,6 @@
+import { DEFAULT_CHAT_MODEL } from "../../../src/utils/constants.js";
 import mongoose from "mongoose";
+import { isReasoningEffortName } from "../../../src/utils/modelReasoningEffort.js";
 import uploadedDocsSchema from "./uploaded-docs.mjs";
 // Define the User schema
 const userSchema = new mongoose.Schema(
@@ -49,7 +51,7 @@ const userSchema = new mongoose.Schema(
         agentModel: {
             type: String,
             required: false,
-            default: "oai-gpt51",
+            default: DEFAULT_CHAT_MODEL,
         },
         useCustomEntities: {
             type: Boolean,
@@ -60,7 +62,11 @@ const userSchema = new mongoose.Schema(
             type: String,
             required: false,
             default: "low",
-            enum: ["none", "low", "medium", "high"],
+            validate: {
+                validator: (value) =>
+                    value == null || isReasoningEffortName(value),
+                message: "Invalid reasoning effort",
+            },
         },
         uploadedDocs: {
             type: [uploadedDocsSchema],
@@ -228,6 +234,7 @@ const userSchema = new mongoose.Schema(
             type: Date,
             required: false,
         },
+        tasksWelcomeDismissedAt: { type: Date, required: false },
         mcpServers: {
             type: mongoose.Schema.Types.Mixed,
             required: false,

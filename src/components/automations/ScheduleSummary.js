@@ -31,10 +31,20 @@ function describeDays(t, days = []) {
     return sorted.map((d) => t(DAY_SHORT[d])).join(", ");
 }
 
-export function describeSchedule(t, schedule, timezone) {
+export function describeSchedule(t, schedule, timezone, locale) {
     if (!schedule || schedule.frequency === "manual") {
         return t("Runs only when triggered");
     }
+
+    if (schedule.frequency === "once")
+        return t("taskComposer.onceSummary", {
+            date: schedule.runAt
+                ? new Date(schedule.runAt).toLocaleString(locale, {
+                      timeZone: timezone,
+                  })
+                : t("taskComposer.at"),
+            tz: timezone,
+        });
 
     if (schedule.frequency === "files")
         return t("colleagues.watchSummary", { path: schedule.watchPath });
@@ -84,8 +94,8 @@ export default function ScheduleSummary({
     enabled,
     className,
 }) {
-    const { t } = useTranslation();
-    const summary = describeSchedule(t, schedule, timezone);
+    const { t, i18n } = useTranslation();
+    const summary = describeSchedule(t, schedule, timezone, i18n?.language);
     const nextRunDate = nextRunAt ? new Date(nextRunAt) : null;
     const showNext =
         enabled &&

@@ -110,7 +110,7 @@ jest.mock("../utils/llm-file-utils.js", () => ({
     ),
 }));
 
-jest.mock("../../../app.config/config/index.js", () => ({
+jest.mock("../../../config", () => ({
     __esModule: true,
     default: {
         cortex: { defaultChatModel: "oai-gpt4o" },
@@ -510,6 +510,59 @@ describe("applet model APIs", () => {
         expect(mockQuery.mock.calls[1][0].variables).not.toHaveProperty(
             "aiMemorySelfModify",
         );
+    });
+
+    test.each([
+        ["xhigh", ["low", "high", "xhigh", "max"], {}, "xhigh"],
+        ["max", ["low", "high", "xhigh", "max"], {}, "max"],
+        ["xhigh", ["low", "medium", "high"], { xhigh: "high" }, "high"],
+        ["max", ["low", "medium", "high"], {}, "high"],
+        ["ultra", ["low", "ultra"], {}, "ultra"],
+    ])(
+        "generates with metadata-driven effort %s (%s)",
+        async (requested, levels, map, expected) => {
+            mockMetadata([
+                {
+                    modelId: "oai-gpt4o",
+                    category: "chat",
+                    supportedReasoningEfforts: levels,
+                    reasoningEffortMap: map,
+                },
+            ]);
+            mockQuery.mockResolvedValueOnce({
+                data: { run_workspace_prompt: { result: "OK" } },
+            });
+            const res = await generateModel(
+                createPostRequest({
+                    prompt: "Reply OK",
+                    model: "oai-gpt4o",
+                    reasoningEffort: requested,
+                }),
+            );
+            expect(res.status).toBe(200);
+            expect(mockQuery.mock.calls[1][0].variables.reasoningEffort).toBe(
+                expected,
+            );
+        },
+    );
+
+    test("rejects unconfigured effort names without a provider call", async () => {
+        mockMetadata([
+            {
+                modelId: "oai-gpt4o",
+                category: "chat",
+                supportedReasoningEfforts: ["low", "high"],
+            },
+        ]);
+        const res = await generateModel(
+            createPostRequest({
+                prompt: "Reply OK",
+                model: "oai-gpt4o",
+                reasoningEffort: "misspelled",
+            }),
+        );
+        expect(res.status).toBe(400);
+        expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
     test("rejects unavailable model ids before calling run_workspace_prompt", async () => {

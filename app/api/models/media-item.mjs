@@ -78,6 +78,8 @@ const mediaItemSchema = new mongoose.Schema(
         outputFolder: String,
         // Video-specific fields
         duration: Number,
+        sizeBytes: Number,
+        frameRate: Number,
         generateAudio: Boolean,
         resolution: String,
         cameraFixed: Boolean,

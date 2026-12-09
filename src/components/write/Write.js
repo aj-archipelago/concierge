@@ -9,7 +9,6 @@ import React, {
     useRef,
 } from "react";
 import { useTranslation } from "react-i18next";
-import "react-quill/dist/quill.snow.css";
 import { AuthContext } from "../../App";
 import { stripHTML, getDOMPurifyConfig } from "../../utils/html.utils";
 import AIModal from "../AIModal";

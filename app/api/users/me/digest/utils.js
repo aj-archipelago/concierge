@@ -1,3 +1,4 @@
+import { isObjectIdOrHexString } from "mongoose";
 import { Queue } from "bullmq";
 import { getRedisConnection } from "../../../utils/redis";
 import { enqueueDigestBlock } from "../../../utils/digest-dispatch.mjs";
@@ -13,5 +14,8 @@ export async function getJob(jobId) {
 }
 
 export async function enqueueBuildDigest(userId, blockId) {
-    return enqueueDigestBlock(userId, blockId);
+    if (!isObjectIdOrHexString(blockId)) {
+        throw new Error("A valid digest block ID is required");
+    }
+    return enqueueDigestBlock(userId, String(blockId));
 }

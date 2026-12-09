@@ -10,7 +10,7 @@ import { AuthContext } from "../../App";
 import JiraProjectSelect from "./JiraProjectSelect";
 import ConnectJiraButton from "./ConnectJiraButton";
 
-export default function Jira({ clientSecret }) {
+export default function Jira() {
     const [prompt, setPrompt] = useState("");
     const [text, setText] = useState("");
     const [storyCount, setStoryCount] = useState("one");
@@ -18,9 +18,17 @@ export default function Jira({ clientSecret }) {
     const searchParams = useSearchParams();
     const { t } = useTranslation();
     const { userState, debouncedUpdateUserState } = useContext(AuthContext);
-    const [preferences, setPreferences] = useState(
-        JSON.parse(localStorage.getItem("jira_preferences") || "{}"),
-    );
+    const [preferences, setPreferences] = useState({});
+    useEffect(() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem("jira_preferences"));
+            if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+                setPreferences(saved);
+            }
+        } catch {
+            // Use the defaults when storage is unavailable or contains stale JSON.
+        }
+    }, []);
     const [token, setToken] = useState(null);
     const callbackState = searchParams.get("state");
     const isAtlassianConnectorCallback =
@@ -32,7 +40,9 @@ export default function Jira({ clientSecret }) {
     const variables = {
         text: prompt,
         storyCount: storyCount,
-        storyType: preferences?.issueTypes?.join(" | "),
+        storyType: Array.isArray(preferences.issueTypes)
+            ? preferences.issueTypes.join(" | ")
+            : undefined,
     };
 
     const { loading, error, data } = useQuery(QUERIES.JIRA_STORY, {
@@ -62,10 +72,7 @@ export default function Jira({ clientSecret }) {
     if (isAtlassianConnectorCallback) {
         return (
             <div className="flex min-h-[50vh] items-center justify-center">
-                <ConnectJiraButton
-                    clientSecret={clientSecret}
-                    onTokenChange={setToken}
-                />
+                <ConnectJiraButton onTokenChange={setToken} />
             </div>
         );
     }
@@ -76,10 +83,7 @@ export default function Jira({ clientSecret }) {
                 <li>
                     <h4 className="mb-2 ">{t("Connect Jira to Concierge")}</h4>
                     <div className="ps4">
-                        <ConnectJiraButton
-                            clientSecret={clientSecret}
-                            onTokenChange={setToken}
-                        />
+                        <ConnectJiraButton onTokenChange={setToken} />
                     </div>
                 </li>
                 <li>
@@ -134,11 +138,15 @@ export default function Jira({ clientSecret }) {
                                 token={token}
                                 value={preferences}
                                 onChange={(p) => {
-                                    localStorage.setItem(
-                                        "jira_preferences",
-                                        JSON.stringify(p),
-                                    );
                                     setPreferences(p);
+                                    try {
+                                        localStorage.setItem(
+                                            "jira_preferences",
+                                            JSON.stringify(p),
+                                        );
+                                    } catch {
+                                        // Selections still apply to this visit.
+                                    }
                                 }}
                             />
                             <div className="mb-6">

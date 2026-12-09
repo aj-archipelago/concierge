@@ -24,6 +24,7 @@ const initialState = {
     fileHash: null,
     blobPath: null,
     filename: null,
+    fileStatus: "loading",
     originalState: null,
     isLoading: false,
     isSaving: false,
@@ -33,12 +34,13 @@ const initialState = {
 function reducer(state, action) {
     switch (action.type) {
         case "LOAD_START":
-            return { ...state, isLoading: true };
+            return { ...state, isLoading: true, fileStatus: "loading" };
         case "LOAD_SUCCESS": {
             const { headline, subhead, content, featuredImageUrl } =
                 action.payload;
             return {
                 ...state,
+                fileStatus: "saved",
                 ...action.payload,
                 isLoading: false,
                 originalState: {
@@ -50,7 +52,11 @@ function reducer(state, action) {
             };
         }
         case "LOAD_ERROR":
-            return { ...state, isLoading: false };
+            return {
+                ...state,
+                isLoading: false,
+                fileStatus: action.status || "unavailable",
+            };
         case "UPDATE":
             return { ...state, ...action.payload };
         case "SYNC_ORIGINAL":
@@ -81,6 +87,7 @@ function reducer(state, action) {
                 ...state,
                 ...action.payload,
                 isSaving: false,
+                fileStatus: "saved",
                 originalState: {
                     headline,
                     subhead,
@@ -104,44 +111,19 @@ function reducer(state, action) {
 
 export function parseArticleHTML(htmlContent) {
     try {
-        const unescapeHTML = (str) => {
-            if (!str) return "";
-            const textarea = document.createElement("textarea");
-            textarea.innerHTML = str;
-            return textarea.value;
+        const doc = new DOMParser().parseFromString(
+            htmlContent || "",
+            "text/html",
+        );
+        const meta = (id) =>
+            doc.querySelector(`meta[id="${id}"]`)?.getAttribute("content") ||
+            "";
+        return {
+            title: meta("title"),
+            subhead: meta("subhead"),
+            bodyContent: doc.body.innerHTML.trim(),
+            featuredImage: meta("featuredImage"),
         };
-
-        const titleMatch =
-            htmlContent.match(
-                /<meta\s+id=["']title["']\s+content=["']([^"']*)["']/i,
-            ) ||
-            htmlContent.match(/<meta\s+id=["']title["']\s+content=([^\s>]+)/i);
-        const title = titleMatch ? unescapeHTML(titleMatch[1]) : "";
-
-        const subheadMatch =
-            htmlContent.match(
-                /<meta\s+id=["']subhead["']\s+content=["']([^"']*)["']/i,
-            ) ||
-            htmlContent.match(
-                /<meta\s+id=["']subhead["']\s+content=([^\s>]+)/i,
-            );
-        const subhead = subheadMatch ? unescapeHTML(subheadMatch[1]) : "";
-
-        const featuredImageMatch =
-            htmlContent.match(
-                /<meta\s+id=["']featuredImage["']\s+content=["']([^"']*)["']/i,
-            ) ||
-            htmlContent.match(
-                /<meta\s+id=["']featuredImage["']\s+content=([^\s>]+)/i,
-            );
-        const featuredImage = featuredImageMatch
-            ? unescapeHTML(featuredImageMatch[1])
-            : "";
-
-        const bodyMatch = htmlContent.match(/<body[^>]*>([\s\S]*)<\/body>/i);
-        const bodyContent = bodyMatch ? bodyMatch[1].trim() : "";
-
-        return { title, subhead, bodyContent, featuredImage };
     } catch (error) {
         console.error("Error parsing article HTML:", error);
         return { title: "", subhead: "", bodyContent: "", featuredImage: "" };
@@ -220,7 +202,7 @@ function isContentEffectivelyEmpty(content) {
 export function useArticleEditor(
     workspacePath,
     contentVersion,
-    { sharedArticleId = null, readOnly = false } = {},
+    { sharedArticleId = null, readOnly = false, newArticle = false } = {},
 ) {
     const { t } = useTranslation();
     const { user } = useContext(AuthContext);
@@ -263,18 +245,15 @@ export function useArticleEditor(
                 if (signal.aborted) return;
 
                 if (res.status === 404) {
-                    if (sharedArticleId) {
-                        throw new Error(
-                            t(
-                                "This article may have been deleted, or you may not have access to it.",
-                            ),
-                        );
+                    if (!newArticle || sharedArticleId) {
+                        dispatch({ type: "LOAD_ERROR", status: "missing" });
+                        return;
                     }
-
                     // File doesn't exist yet — empty editor at this path.
                     dispatch({
                         type: "LOAD_SUCCESS",
                         payload: {
+                            fileStatus: "awaiting-write",
                             headline: "",
                             subhead: "",
                             content: "",
@@ -322,13 +301,13 @@ export function useArticleEditor(
         return () => {
             abortRef.current?.abort();
         };
-    }, [workspacePath, contentVersion, sharedArticleId, t]);
+    }, [workspacePath, contentVersion, sharedArticleId, newArticle, t]);
 
     // New article tabs can open before the agent's workspace write has landed.
     // Keep checking briefly while the editor is still empty so the draft appears
     // without requiring a page refresh.
     useEffect(() => {
-        if (!workspacePath) return;
+        if (!workspacePath || !newArticle || sharedArticleId) return;
 
         const isStillEmpty = () => {
             const cur = stateRef.current;
@@ -353,10 +332,10 @@ export function useArticleEditor(
             try {
                 const params = new URLSearchParams({ path: workspacePath });
                 const res = await fetch(`/api/workspace/file?${params}`);
-                if (cancelled || !res.ok) return;
+                if (cancelled || !isStillEmpty() || !res.ok) return;
 
                 const html = await res.text();
-                if (cancelled || !html?.trim()) return;
+                if (cancelled || !isStillEmpty() || !html?.trim()) return;
 
                 const parsed = parseArticleHTML(html);
                 if (
@@ -400,7 +379,7 @@ export function useArticleEditor(
             cancelled = true;
             clearInterval(interval);
         };
-    }, [workspacePath, contentVersion]);
+    }, [workspacePath, newArticle, sharedArticleId]);
 
     // Editor sometimes emits normalized HTML on init (TipTap). Absorb those
     // updates into originalState so hasChanges stays false until the user
@@ -616,6 +595,7 @@ export function useArticleEditor(
             fileHash: state.fileHash,
             blobPath: state.blobPath,
             filename: state.filename,
+            fileStatus: state.fileStatus,
         },
         operations,
         loading: {

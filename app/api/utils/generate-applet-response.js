@@ -13,7 +13,13 @@ import {
     HOME_WIDGET_IMAGERY_RULES,
     HOME_WIDGET_USER_REMINDER,
 } from "../../../src/utils/homeWidgetCraft.js";
-import { resolvePreferredAppletModel } from "./applet-model";
+import {
+    DEFAULT_APPLET_GENERATION_MODEL,
+    DEFAULT_APPLET_REASONING_EFFORT,
+} from "./applet-model";
+import { reviewHomePageFeasibility } from "./home-page-feasibility.js";
+import { listAppletRegistry } from "../canvas-applets/registry";
+import { CONCIERGE_HOME_MENU_ROUTES } from "../../../src/content/homePageRecipes.js";
 import {
     executeRunWorkspacePrompt,
     RUN_WORKSPACE_PROMPT_PATHWAY,
@@ -50,7 +56,7 @@ function getAppletGenerationAttempts(models) {
 
 const MAX_CURRENT_HTML_CHARS = 80000;
 const MAX_WIDGET_CURRENT_HTML_CHARS = 40000;
-const APPLET_GENERATION_REASONING_EFFORT = "low";
+const APPLET_GENERATION_REASONING_EFFORT = DEFAULT_APPLET_REASONING_EFFORT;
 const MAX_SCREENSHOT_CHARS = 1800000;
 const SCREENSHOT_HINT =
     "A screenshot or labeled contact sheet of the widget is attached. Inspect the rendered hierarchy, contrast, clipping, control reachability, theme and language behavior. Repair what the image shows while preserving the applet functionality.";
@@ -84,7 +90,13 @@ function compactCurrentHtml(html, { isHomeWidget } = {}) {
 
 function buildChatHistory(
     prompt,
-    { formFactor, currentHtml, screenshot } = {},
+    {
+        formFactor,
+        currentHtml,
+        screenshot,
+        isHomePage = false,
+        userApps = [],
+    } = {},
 ) {
     const isHomeWidget = formFactor === "widget";
     const boundedCurrentHtml = compactCurrentHtml(currentHtml, {
@@ -94,12 +106,23 @@ function buildChatHistory(
     const appletsSkill = isHomeWidget
         ? ""
         : `\n${APPLETS_HTML_GENERATION_GUIDE}`;
-    const systemPrompt = `You generate polished, production-ready HTML applets for Concierge users.
+    const homeCraftSection = isHomePage
+        ? `\nCUSTOM HOME PAGE CRAFT & WONDER:
+- Concierge is an AI-powered creative dreamscape. Make this custom Home page genuinely breathtaking, tactile, alive, and effortless to use — something that sparks delight every time the user opens Concierge!
+- Fully embrace the user's aesthetic ambition: for atmospheric worlds, starfields, cosmic portals, studios, gardens, or kinetic art, build rich layered Canvas/SVG visuals, luminous color harmony, smooth 60fps organic motion (respecting prefers-reduced-motion), subtle hover/pointer parallax or glow, crisp legibility, and responsive full-viewport framing on both desktop and mobile.
+- For navigation hubs, portals, or clickable menus in Concierge, ALWAYS route clicks through \`ConciergeSDK.navigation.open(path)\` (with a safe fallback only when \`ConciergeSDK\` is absent).
+- Built-in Concierge internal menu routes you may link to: ${JSON.stringify(CONCIERGE_HOME_MENU_ROUTES)}.${userApps.length ? `\n- The user's own Concierge apps you may also feature when fitting: ${JSON.stringify(userApps)}.` : ""}
+- Keep the single HTML document crisp, clean, and compact (prefer procedural Canvas/SVG geometry and tight inline styles over huge repetitive tables or bloated inline assets) so it streams fast and runs effortlessly at 60fps.
+- Keep the interface genuinely interactive and functional — never leave dead placeholder buttons or fabricated live analytics.`
+        : `\nVISUAL CRAFT & WONDER:
+- Concierge is an AI-powered creative dreamscape. Make this interactive app genuinely beautiful, tactile, cohesive, and delightful to use — intentional typography, luminous color harmony, crisp contrast, responsive layout on both desktop and mobile, smooth micro-interactions (respecting prefers-reduced-motion), and thoughtful empty/loading/error states.
+- Keep the single HTML document crisp, clean, and compact (prefer procedural Canvas/SVG geometry and tight inline styles over bloated repetitive markup) so it streams fast and runs smoothly at 60fps.`;
+    const systemPrompt = `You generate polished, beautiful, production-ready HTML applets for Concierge.
 
 Return only a single complete HTML document with inline CSS/JS as needed.
 ${APPLET_API_SELECTION}
 ${HTML_CITATION_RULES}
-${isHomeWidget ? `${HOME_WIDGET_FORM_FACTOR_RULES}${HOME_WIDGET_IMAGERY_RULES}` : ""}
+${isHomeWidget ? `${HOME_WIDGET_FORM_FACTOR_RULES}${HOME_WIDGET_IMAGERY_RULES}` : homeCraftSection}
 OUTPUT RULES:
 - Return ONLY the HTML code. No markdown fences or explanations.
 - Prefer semantic HTML, accessible controls, and clear visual hierarchy.
@@ -167,21 +190,26 @@ export async function createAppletGenerationResponse(
     { timeoutMs, maxAttempts = Infinity, deferCitationReview = false } = {},
 ) {
     try {
-        const { prompt, formFactor, currentHtml, screenshot } =
-            await req.json();
+        const {
+            prompt,
+            formFactor,
+            currentHtml,
+            screenshot,
+            purpose,
+            language,
+            skipClarification,
+        } = await req.json();
 
-        if (!prompt || !prompt.trim()) {
+        if (typeof prompt !== "string" || !prompt.trim()) {
             return NextResponse.json(
                 { error: "Prompt is required" },
                 { status: 400 },
             );
         }
 
-        await getCurrentUser();
+        const currentUser = await getCurrentUser();
 
-        const preferredModel = resolvePreferredAppletModel(
-            config.cortex.defaultChatModel,
-        );
+        const preferredModel = DEFAULT_APPLET_GENERATION_MODEL;
         const modelFallbacks = [
             preferredModel,
             config.cortex.defaultChatModel,
@@ -191,17 +219,32 @@ export async function createAppletGenerationResponse(
 
         const normalizedFormFactor =
             formFactor === "widget" ? "widget" : undefined;
+        const isHomePage = purpose === "home-page";
+        let userApps = [];
+        if (isHomePage && currentUser?._id) {
+            try {
+                const { applets } = await listAppletRegistry(currentUser);
+                userApps = (applets || [])
+                    .filter((a) => a.version === 2 && a.name && a.app?.slug)
+                    .slice(0, 12)
+                    .map((a) => ({
+                        name: a.name,
+                        path: `/apps/${a.app.slug}`,
+                    }));
+            } catch {
+                // Optional enrichment for personalized Home launchers.
+            }
+        }
 
         const variables = {
             chatHistory: buildChatHistory(prompt, {
                 formFactor: normalizedFormFactor,
                 currentHtml,
                 screenshot,
+                isHomePage,
+                userApps,
             }),
-            reasoningEffort:
-                normalizedFormFactor === "widget"
-                    ? "medium"
-                    : APPLET_GENERATION_REASONING_EFFORT,
+            reasoningEffort: APPLET_GENERATION_REASONING_EFFORT,
             stream: true,
         };
 
@@ -213,7 +256,11 @@ export async function createAppletGenerationResponse(
 
         return createGraphqlProgressSseResponse({
             logPrefix: "generate-applet",
-            timeoutMs,
+            signal: req.signal,
+            timeoutMs: timeoutMs ?? 180000,
+            resetTimeoutOnActivity: timeoutMs == null,
+            maxDurationMs: timeoutMs == null ? 600000 : undefined,
+            keepAliveMs: 15000,
             run: async ({
                 sendEvent,
                 closeStream,
@@ -312,6 +359,62 @@ export async function createAppletGenerationResponse(
 
                 try {
                     let lastError = "Applet generation failed";
+                    let homePlan;
+                    const reviewHome = async (html) => {
+                        sendEvent("status", {
+                            stage: html ? "reviewing" : "planning",
+                        });
+                        try {
+                            const review = await reviewHomePageFeasibility({
+                                graphqlClient,
+                                model: preferredModel,
+                                prompt,
+                                language: language === "ar" ? "ar" : "en",
+                                plan: homePlan,
+                                html,
+                                userApps,
+                            });
+                            if (review.status === "ready") return review.plan;
+                            sendEvent("error", {
+                                code: "HOME_PAGE_NEEDS_INPUT",
+                                error: review.reason,
+                                alternatives: review.alternatives,
+                            });
+                        } catch {
+                            sendEvent("error", {
+                                code: "HOME_PAGE_REVIEW_FAILED",
+                            });
+                        }
+                        closeStream();
+                        return null;
+                    };
+
+                    if (isHomePage) {
+                        if (skipClarification) {
+                            homePlan = `Bring the user's creative Home page vision to life faithfully using rich browser craft and documented ConciergeSDK capabilities: ${prompt.trim()}`;
+                        } else {
+                            homePlan = await reviewHome();
+                            if (!homePlan) return;
+                        }
+                        variables.chatHistory = buildChatHistory(
+                            `${prompt}\n\nCreative build plan: ${homePlan}\nMake this Home page genuinely beautiful, tactile, responsive, and truly functional. Wire any Concierge menu or app actions through ConciergeSDK.navigation.open(path). Never emit placeholder stubs or fabricated external metrics.`,
+                            {
+                                formFactor: normalizedFormFactor,
+                                currentHtml,
+                                screenshot,
+                                isHomePage,
+                                userApps,
+                            },
+                        );
+                        sendEvent("status", {
+                            stage: "generating",
+                            plan: homePlan,
+                        });
+                    } else {
+                        sendEvent("status", {
+                            stage: "generating",
+                        });
+                    }
 
                     for (const model of modelAttempts) {
                         let result;
@@ -341,6 +444,8 @@ export async function createAppletGenerationResponse(
                                 closeStream();
                                 return;
                             }
+                            if (isHomePage && !(await reviewHome(result.html)))
+                                return;
                             sendEvent("complete", { html: result.html });
                             closeStream();
                             return;

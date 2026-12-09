@@ -1,8 +1,7 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import detector from "i18next-browser-languagedetector";
-import translationAR from "./locales/ar.json";
-import translationEN from "./locales/en.json";
+import { languageResources } from "./utils/languageResources";
 import "dayjs/locale/ar";
 import "dayjs/locale/en";
 
@@ -12,14 +11,7 @@ i18n.use(detector)
         // the translations
         // (tip move them in a JSON file and import them,
         // or even better, manage them via a UI: https://react.i18next.com/guides/multiple-translation-files#manage-your-translations-with-a-management-gui)
-        resources: {
-            ar: {
-                translation: translationAR,
-            },
-            en: {
-                translation: translationEN,
-            },
-        },
+        resources: languageResources,
         detection: {
             order: ["cookie"],
             caches: ["cookie"],

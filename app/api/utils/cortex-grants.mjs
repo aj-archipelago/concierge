@@ -5,7 +5,7 @@ import {
     STORAGE_ACTIONS,
 } from "./storage-grants.mjs";
 
-export async function grantForCortexRun(user, variables = {}) {
+async function cortexRunTargets(user, variables = {}, readColleague) {
     const { grantTargetForRouting, resolveAuthorizedMediaRouting } =
         await import("./file-route-utils.js");
     const targets = [];
@@ -51,9 +51,10 @@ export async function grantForCortexRun(user, variables = {}) {
     );
     if (variables.entityId) {
         const { requireColleague } = await import("./colleagues.js");
-        const assistant = await requireColleague(
-            user,
-            variables.entityId,
+        const assistant = await (
+            readColleague
+                ? readColleague(variables.entityId)
+                : requireColleague(user, variables.entityId)
         ).catch((error) => {
             if (error.status === 404) return null;
             throw error;
@@ -82,12 +83,26 @@ export async function grantForCortexRun(user, variables = {}) {
             prefix: "",
             actions: STORAGE_ACTIONS,
         });
-    return signStorageGrant(user, targets, { processFiles: true });
+    return targets;
 }
 
-export async function cortexGrantFetch(url, options = {}) {
+export async function grantForCortexRun(user, variables = {}) {
+    return signStorageGrant(user, await cortexRunTargets(user, variables), {
+        processFiles: true,
+    });
+}
+
+export async function cortexGrantFetch(url, options = {}, context = {}) {
+    // This option is constructed by the worker from the stored Task and Assistant.
+    // It is not a GraphQL variable or an incoming HTTP header.
+    if (options.publishedTaskGrant) {
+        const { publishedTaskGrant, ...request } = options;
+        const headers = new Headers(request.headers);
+        headers.set("x-cfh-grant", publishedTaskGrant);
+        return fetch(url, { ...request, headers, redirect: "error" });
+    }
     if (!grantsEnabled()) return fetch(url, options);
-    const user = await storagePrincipal();
+    const user = context.principal || (await storagePrincipal());
     if (!user?._id || !user.contextId)
         throw Object.assign(new Error("Authentication required"), {
             status: 401,
@@ -105,10 +120,22 @@ export async function cortexGrantFetch(url, options = {}) {
             new Error("Batched Cortex requests are not supported"),
             { status: 400 },
         );
+    const targets = [];
+    for (const field of options.cortexFields || [
+        { args: body.variables || {} },
+    ]) {
+        targets.push(
+            ...(await cortexRunTargets(
+                user,
+                field.args,
+                context.readColleague,
+            )),
+        );
+    }
     const headers = new Headers(options.headers);
     headers.set(
         "x-cfh-grant",
-        await grantForCortexRun(user, body.variables || {}),
+        await signStorageGrant(user, targets, { processFiles: true }),
     );
     return fetch(url, { ...options, headers, redirect: "manual" });
 }

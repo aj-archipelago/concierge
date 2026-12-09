@@ -31,3 +31,9 @@ The Write feature helps you draft, edit, and refine content with AI support.
 - Be specific in your prompts for better results
 - Use the chat to iterate on drafts — ask for revisions or alternatives
 - You can copy content between the editor and chat freely
+
+The Write tab saves your articles without copying each edit into a separate personal search index.
+
+The article editor reloads saved workspace HTML when the file version changes. A draft may be a full HTML document or a fragment such as a single article or paragraph. InspectCanvas captures the rendered HTML frame, including its theme. If the frame is still loading, wait for it to render and inspect again.
+
+For a package of articles, Concierge can save each finished piece and share its download link in the conversation while it works on the rest. You can still ask for the text directly in chat.

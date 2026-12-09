@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useTranslation } from "react-i18next";
 import {
     Dialog,
@@ -11,6 +12,8 @@ import {
 import { Loader2, Sparkles, AlertCircle } from "lucide-react";
 import { useRunTask, useTask } from "../../../app/queries/notifications";
 import axios from "../../../app/utils/axios-client";
+import { isMediaModelTemporarilyUnavailable } from "../../utils/mediaAvailability";
+import MediaAvailabilityNotice from "../images/MediaAvailabilityNotice";
 
 // Polling configuration constants
 const MAX_POLLING_ATTEMPTS = 60; // Poll for up to 60 seconds
@@ -42,6 +45,7 @@ export default function ModifyImageDialog({
 
     // Default model for image modification
     const defaultModel = "replicate-qwen-image-edit-plus";
+    const modelUnavailable = isMediaModelTemporarilyUnavailable(defaultModel);
 
     // Watch for task completion and fetch media item URL
     useEffect(() => {
@@ -262,7 +266,13 @@ export default function ModifyImageDialog({
     }, [taskData, taskId, onImageModified, hasCheckedCompletion, onHide, t]);
 
     const handleModify = async () => {
-        if (!prompt.trim() || runTask.isPending || !imageUrl) return;
+        if (
+            modelUnavailable ||
+            !prompt.trim() ||
+            runTask.isPending ||
+            !imageUrl
+        )
+            return;
 
         setError(null);
         setErrorType(null);
@@ -342,6 +352,19 @@ export default function ModifyImageDialog({
                     </DialogHeader>
 
                     <div className="space-y-4">
+                        {modelUnavailable && (
+                            <div>
+                                <MediaAvailabilityNotice modelUnavailable />
+                                <Link
+                                    href="/media"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-10 items-center text-sm text-sky-700 underline dark:text-sky-300"
+                                >
+                                    {t("Open Media page")}
+                                </Link>
+                            </div>
+                        )}
                         <div>
                             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                                 {t("Describe how you want to modify the image")}
@@ -450,7 +473,10 @@ export default function ModifyImageDialog({
                             <button
                                 onClick={handleModify}
                                 disabled={
-                                    !prompt.trim() || isModifying || !imageUrl
+                                    modelUnavailable ||
+                                    !prompt.trim() ||
+                                    isModifying ||
+                                    !imageUrl
                                 }
                                 className="px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
                             >

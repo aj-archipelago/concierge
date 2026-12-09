@@ -1,5 +1,7 @@
 import {
+    cancelAppletGeneration,
     deriveAppletMetadata,
+    hasActiveAppletGeneration,
     injectAppletIdMeta,
     deriveAppletName,
     injectAppletMetaTags,
@@ -317,5 +319,46 @@ describe("appletGeneration helpers", () => {
             appletId: "applet-123",
             metadata: { name: "Timer" },
         });
+    });
+
+    test("dispatches prompt/stage metadata and supports clean cancellation without firing onError", async () => {
+        const dispatch = jest.fn();
+        const onError = jest.fn();
+        let capturedSignal;
+        global.fetch = jest.fn((_url, options) => {
+            capturedSignal = options?.signal;
+            return new Promise((_resolve, reject) => {
+                capturedSignal?.addEventListener("abort", () => {
+                    const abortError = new Error("Aborted");
+                    abortError.name = "AbortError";
+                    reject(abortError);
+                });
+            });
+        });
+
+        const { completion } = launchAppletGeneration({
+            prompt: "Build a luminous constellation board",
+            dispatch,
+            tabId: "cancel-tab-1",
+            onError,
+        });
+
+        expect(hasActiveAppletGeneration("cancel-tab-1")).toBe(true);
+        expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({
+                payload: expect.objectContaining({
+                    tabId: "cancel-tab-1",
+                    htmlPrompt: "Build a luminous constellation board",
+                    htmlStage: "generating",
+                    htmlStartedAt: expect.any(Number),
+                }),
+            }),
+        );
+
+        expect(cancelAppletGeneration("cancel-tab-1")).toBe(true);
+        const result = await completion;
+        expect(result.cancelled).toBe(true);
+        expect(onError).not.toHaveBeenCalled();
+        expect(hasActiveAppletGeneration("cancel-tab-1")).toBe(false);
     });
 });

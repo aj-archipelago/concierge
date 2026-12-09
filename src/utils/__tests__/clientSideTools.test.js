@@ -493,6 +493,22 @@ describe("clientSideTools OpenInCanvas", () => {
         });
     });
 
+    test("rejects a missing existing article before opening a tab", async () => {
+        global.fetch.mockResolvedValue({ ok: false, status: 404 });
+        const dispatch = jest.fn();
+        await expect(
+            CLIENT_SIDE_TOOL_HANDLERS.openincanvas(
+                {
+                    toolArgs: {
+                        fileRef: "/workspace/files/articles/story.html",
+                    },
+                },
+                { dispatch },
+            ),
+        ).rejects.toThrow("404");
+        expect(dispatch).not.toHaveBeenCalled();
+    });
+
     test("opens generic workspace HTML in hidden-chrome mode by default", async () => {
         global.fetch
             .mockResolvedValueOnce({

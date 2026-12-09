@@ -1,4 +1,6 @@
 import App from "../../models/app";
+import User from "../../models/user.mjs";
+import { UserBootstrapError } from "../../utils/user-bootstrap.mjs";
 import {
     CORE_SIDEBAR_NATIVE_APP_SLUGS,
     DEFAULT_NATIVE_APP_SLUGS,
@@ -72,15 +74,11 @@ async function migrateExistingUserApps(user, appBySlug) {
         })
         .filter(Boolean);
 
-    const nextApps = [...missingCoreApps, ...currentApps].map(
-        (entry, index) => ({
-            appId: entry.appId,
-            order: index,
-            addedAt: entry.addedAt || new Date(),
-        }),
-    );
-
-    user.apps = nextApps;
+    return [...missingCoreApps, ...currentApps].map((entry, index) => ({
+        appId: entry.appId,
+        order: index,
+        addedAt: entry.addedAt || new Date(),
+    }));
 }
 
 export async function reconcileUserApps(user) {
@@ -90,19 +88,70 @@ export async function reconcileUserApps(user) {
         return false;
     }
 
-    const appBySlug = await getDefaultNativeAppsBySlug();
+    try {
+        let appBySlug;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            // Read the raw array: hydrated legacy entries may have defaults
+            // that were never stored, so they cannot be used as a CAS guard.
+            const snapshot = await User.findById(user._id)
+                .select("apps sidebarAppsVersion")
+                .lean();
+            if (!snapshot) {
+                throw new UserBootstrapError("User no longer exists");
+            }
+            if (
+                Number(snapshot.sidebarAppsVersion || 0) >=
+                SIDEBAR_APPS_SCHEMA_VERSION
+            ) {
+                user.apps = snapshot.apps || [];
+                user.sidebarAppsVersion = snapshot.sidebarAppsVersion;
+                return false;
+            }
 
-    if (!Array.isArray(user.apps) || user.apps.length === 0) {
-        user.apps = buildDefaultUserApps(appBySlug);
-    } else {
-        await migrateExistingUserApps(user, appBySlug);
+            appBySlug ||= await getDefaultNativeAppsBySlug();
+            const apps =
+                !Array.isArray(snapshot.apps) || snapshot.apps.length === 0
+                    ? buildDefaultUserApps(appBySlug)
+                    : await migrateExistingUserApps(snapshot, appBySlug);
+            // Validate the fields being migrated, then use the native update
+            // so Mongoose cannot add defaults to the raw comparison array.
+            const migration = new User({ apps });
+            await migration.validate(["apps"]);
+            const nextApps = migration.apps.toObject();
+            const migrated = await User.collection.updateOne(
+                {
+                    _id: user._id,
+                    apps: Object.hasOwn(snapshot, "apps")
+                        ? { $eq: snapshot.apps }
+                        : { $exists: false },
+                    sidebarAppsVersion: Object.hasOwn(
+                        snapshot,
+                        "sidebarAppsVersion",
+                    )
+                        ? { $eq: snapshot.sidebarAppsVersion }
+                        : { $exists: false },
+                },
+                {
+                    $set: {
+                        apps: nextApps,
+                        sidebarAppsVersion: SIDEBAR_APPS_SCHEMA_VERSION,
+                        updatedAt: new Date(),
+                    },
+                },
+            );
+            if (!migrated.matchedCount) continue;
+
+            user.apps = nextApps;
+            user.sidebarAppsVersion = SIDEBAR_APPS_SCHEMA_VERSION;
+            return true;
+        }
+        throw new UserBootstrapError(
+            "Sidebar changed concurrently during initialization",
+        );
+    } catch (cause) {
+        if (cause instanceof UserBootstrapError) throw cause;
+        throw new UserBootstrapError("Sidebar initialization failed", {
+            cause,
+        });
     }
-
-    user.sidebarAppsVersion = SIDEBAR_APPS_SCHEMA_VERSION;
-    await user.save();
-
-    console.log(
-        `Reconciled ${user.apps.length} sidebar apps for user ${user.userId}`,
-    );
-    return true;
 }

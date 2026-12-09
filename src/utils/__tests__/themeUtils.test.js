@@ -123,6 +123,24 @@ describe("themeUtils", () => {
     });
 
     describe("generateFilteredSandboxHtml", () => {
+        it("preserves template root variables and body presentation attributes", () => {
+            const result = generateFilteredSandboxHtml(
+                `<html class="brand" style="--ink: #253321" data-brand="sample" lang="en"><head><style>.brand .sheet { color: var(--ink); }</style></head><body id="report" class="sheet" style='background: #fcf5e5' aria-label="Daily &amp; weekly" onload="alert('not copied')"><h1>Report</h1></body></html>`,
+                "dark",
+                { language: "ar", includeRuntimeScripts: false },
+            );
+            const doc = new DOMParser().parseFromString(result, "text/html");
+            expect(doc.documentElement.className).toBe("brand");
+            expect(doc.documentElement.style.getPropertyValue("--ink")).toBe(
+                "#253321",
+            );
+            expect(doc.documentElement.dataset.theme).toBe("dark");
+            expect(doc.documentElement.lang).toBe("ar");
+            expect(doc.body.id).toBe("report");
+            expect(doc.body.className).toBe("sheet");
+            expect(doc.body.getAttribute("aria-label")).toBe("Daily & weekly");
+            expect(doc.body.hasAttribute("onload")).toBe(false);
+        });
         it("includes Tailwind script in output", () => {
             const content = "<div>Test applet</div>";
             const result = generateFilteredSandboxHtml(content, "light");

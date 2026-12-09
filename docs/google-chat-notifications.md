@@ -14,7 +14,7 @@ Feedback is saved before background notification. Cards include submitter, user/
 
 Worker alerts preserve queue failure-rate and pending-job details, monitoring windows and cooldowns. The cooldown advances only after a successful delivery. A missing worker webhook never falls back to the feedback space.
 
-Webhook requests have a ten-second timeout and reject redirects. Only a definite HTTP 400 rejection of the rich card triggers a plain-text fallback. Rate limits, server failures and uncertain timeouts are logged without webhook URLs or response bodies; they are not blindly retried into duplicate messages. These notifications are best-effort, not a durable delivery queue.
+Webhook requests have a ten-second timeout and reject redirects. Only a definite HTTP 400 rejection of the rich card triggers a plain-text fallback. Google Chat rejects the Chat API’s `requestId` parameter on incoming webhooks. The sender uses the configured URL for both card and text. An explicit HTTP 429 can retry up to twice within the same deadline. A lost response or server error ends the attempt because Google may already have accepted the message. Logs contain the status when available and omit webhook URLs and response bodies. These notifications are best-effort, not a durable delivery queue.
 
 Neither path uses `SLACK_WEBHOOK_URL` after this change. Other Slack connector features are separate from these two notification feeds. Keep any Slack configuration still needed by an older deployed version until that version is replaced.
 

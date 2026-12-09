@@ -32,9 +32,8 @@ Each skill contains a set of instructions that are loaded into the chat when act
 
 ### Using a Skill in Chat
 
-- Open **Settings** → **Capabilities** → **Skills** and click the skill you want to activate
-- The skill's instructions are loaded into the current chat session
-- The AI will follow those instructions for the rest of the conversation
+- Ask for the skill by its registered name, for example “Load `meeting-recap` and summarize this transcript.” The skill loader also accepts `skills/meeting-recap/SKILL.md`.
+- For a saved workspace prompt, put the required output format directly in the prompt. Typing a skill path into that prompt passes the path to the model as text.
 
 ### Editing and Deleting Skills
 
@@ -46,3 +45,5 @@ Each skill contains a set of instructions that are loaded into the chat when act
 - Skills are personal — they are only visible to you
 - A skill can include reference files to give the AI access to specific documents
 - Use skills for repeated tasks where you always want the same style or behavior (e.g. a writing tone, a coding style guide, a research template)
+
+Applets using `agent.chat` can load skills by name. A shared applet uses the skills of the person running it. Skill access from an applet is read-only.

@@ -245,6 +245,26 @@ describe("AddTrackOptions TranscribeVideo", () => {
         },
     );
 
+    test.each([
+        ["wordLevel", { wordTimestamped: true }],
+        ["horizontal", { maxLineWidth: 35, maxLineCount: 1 }],
+        ["wordsPerLine", { maxWordsPerLine: 3 }],
+    ])(
+        "submits MAI 2 %s timing options",
+        async (transcriptionType, expected) => {
+            const payload = await submitSelection({
+                model: "MAI-Transcribe-2",
+                transcriptionType,
+                wordsPerLine: 3,
+            });
+            expect(payload).toMatchObject({
+                modelOption: "MAI-Transcribe-2",
+                responseFormat: "vtt",
+                ...expected,
+            });
+        },
+    );
+
     test("keeps MAI subtitles at phrase level", async () => {
         const payload = await submitSelection({
             model: "MAI-Transcribe-1.5",

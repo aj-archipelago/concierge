@@ -1,18 +1,21 @@
+import { getCurrentUser } from "../../../utils/auth";
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import axios from "axios";
 
 export async function POST(request) {
     try {
-        const body = await request.json();
+        const user = await getCurrentUser(false);
+        if (!user?._id)
+            return NextResponse.json(
+                { error: "Unauthorized" },
+                { status: 401 },
+            );
         const {
-            grant_type,
-            client_id,
-            client_secret,
-            code,
-            refresh_token,
-            redirect_uri,
-            scope,
-        } = body;
+            values: { clientId: client_id, clientSecret: client_secret },
+        } = await requireConnectorEnabled("atlassian");
+        const body = await request.json();
+        const { grant_type, code, refresh_token, redirect_uri, scope } = body;
 
         // Validate required parameters
         if (!grant_type || !client_id || !client_secret) {
@@ -69,15 +72,15 @@ export async function POST(request) {
     } catch (error) {
         console.error(
             "Jira OAuth token exchange error:",
-            error.response?.data || error.message,
+            error.code || "Jira token request failed",
         );
 
         return NextResponse.json(
             {
                 error: "Token exchange failed",
-                details: error.response?.data || error.message,
+                details: error.code || "Jira token request failed",
             },
-            { status: error.response?.status || 500 },
+            { status: error.status || error.response?.status || 500 },
         );
     }
 }

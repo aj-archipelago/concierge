@@ -135,7 +135,10 @@ function restoreLiteralEntities(text) {
     );
 }
 
-function htmlFragmentToPlainText(html, { preserveBlockBreaks = false } = {}) {
+export function htmlFragmentToPlainText(
+    html,
+    { preserveBlockBreaks = false } = {},
+) {
     let text = "";
     const fragment = parseFragment(String(html || ""));
 

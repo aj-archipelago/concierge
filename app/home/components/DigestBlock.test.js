@@ -1,3 +1,4 @@
+import { useTask } from "../../queries/notifications";
 import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
@@ -25,7 +26,11 @@ jest.mock("react-i18next", () => ({
 
 jest.mock("react-time-ago", () => ({
     __esModule: true,
-    default: () => <span>just now</span>,
+    default: ({ date }) => (
+        <time data-testid="report-time" dateTime={date.toISOString()}>
+            just now
+        </time>
+    ),
 }));
 
 jest.mock("../../../src/contexts/LanguageProvider", () => {
@@ -43,10 +48,11 @@ jest.mock("../../../src/components/chat/ChatMessage", () => ({
 
 jest.mock("../../../src/components/automations/AutomationHtmlFrame", () => ({
     __esModule: true,
-    default: ({ automationId, variant }) => (
+    default: ({ automationId, taskId, variant }) => (
         <div
             data-testid="automation-html-frame"
             data-automation-id={automationId}
+            data-task-id={taskId}
             data-variant={variant || "full"}
         />
     ),
@@ -74,7 +80,7 @@ jest.mock("../../queries/digest", () => ({
 
 jest.mock("../../queries/notifications", () => ({
     __esModule: true,
-    useTask: () => ({ data: null }),
+    useTask: jest.fn(() => ({ data: null })),
 }));
 
 describe("DigestBlock", () => {
@@ -216,4 +222,141 @@ describe("DigestBlock", () => {
         const frames = screen.getAllByTestId("automation-html-frame");
         expect(frames[0]).toHaveAttribute("data-variant", "widget");
     });
+});
+
+const savedReport = {
+    taskId: "good-report",
+    status: "completed",
+    hasHtmlOutput: true,
+    createdAt: "2026-09-25T12:00:00.000Z",
+    updatedAt: "2026-09-25T12:02:00.000Z",
+};
+const reportBlock = {
+    _id: "report-block",
+    title: "Newswire",
+    automationId: "automation",
+    automation: { _id: "automation", enabled: true },
+    automationRun: savedReport,
+    automationReport: savedReport,
+};
+
+test("a failed refresh keeps the saved widget, timestamp, and fullscreen report", () => {
+    const { rerender } = render(<DigestBlock block={reportBlock} />);
+    expect(screen.getByTestId("automation-html-frame")).toHaveAttribute(
+        "data-task-id",
+        "good-report",
+    );
+    const failedBlock = {
+        ...reportBlock,
+        automationRun: {
+            taskId: "failed-attempt",
+            status: "failed",
+            createdAt: "2026-09-25T13:00:00Z",
+        },
+    };
+    rerender(<DigestBlock block={failedBlock} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+        "Latest refresh failed. Showing the previous report.",
+    );
+    expect(screen.getByTestId("automation-html-frame")).toHaveAttribute(
+        "data-task-id",
+        "good-report",
+    );
+    expect(screen.queryByTestId("report-time")).toHaveAttribute(
+        "datetime",
+        savedReport.updatedAt,
+    );
+    fireEvent.click(screen.getByTitle("Open report"));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByTestId("automation-html-frame")).toHaveAttribute(
+        "data-task-id",
+        "good-report",
+    );
+    expect(within(dialog).getByTestId("automation-html-frame")).toHaveAttribute(
+        "data-variant",
+        "full",
+    );
+});
+
+test.each(["pending", "in_progress", "cancelled", "abandoned"])(
+    "a newer %s attempt does not hide the saved report",
+    (status) => {
+        render(
+            <DigestBlock
+                block={{
+                    ...reportBlock,
+                    automationRun: { taskId: "new-attempt", status },
+                }}
+            />,
+        );
+        expect(screen.getByTestId("automation-html-frame")).toHaveAttribute(
+            "data-task-id",
+            "good-report",
+        );
+        expect(screen.getByRole("status")).toHaveTextContent(
+            "Showing the previous report.",
+        );
+    },
+);
+
+test("a first failure displays its error without a false Updated timestamp", () => {
+    render(
+        <DigestBlock
+            block={{
+                ...reportBlock,
+                automationReport: null,
+                automationRun: {
+                    taskId: "first",
+                    status: "failed",
+                    createdAt: "2026-09-25T13:00:00Z",
+                },
+            }}
+        />,
+    );
+    expect(screen.getByText("Last run failed.")).toBeInTheDocument();
+    expect(
+        screen.queryByTestId("automation-html-frame"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("report-time")).toBeNull();
+});
+
+test("opens a saved report outside the recent attempt window", () => {
+    render(<DigestBlock block={{ ...reportBlock, automationRun: null }} />);
+    fireEvent.click(screen.getByTitle("Open report"));
+    expect(
+        within(screen.getByRole("dialog")).getByTestId("automation-html-frame"),
+    ).toHaveAttribute("data-task-id", "good-report");
+});
+
+test("a failed prompt refresh labels retained content without changing its last successful date", () => {
+    useTask.mockReturnValue({
+        data: { status: "failed", error: "Connection lost" },
+    });
+    try {
+        const savedAt = "2026-11-05T10:00:00.000Z";
+        render(
+            <DigestBlock
+                block={{
+                    _id: "prompt-retained",
+                    title: "Daily digest",
+                    type: "prompt",
+                    taskId: "failed-refresh",
+                    updatedAt: savedAt,
+                    content: JSON.stringify({ payload: "Saved digest" }),
+                }}
+            />,
+        );
+        expect(
+            screen.getByText(
+                "Latest refresh failed. Showing the previous report.",
+            ),
+        ).toBeInTheDocument();
+        expect(screen.getByText("Saved digest")).toBeInTheDocument();
+        expect(screen.getByTestId("report-time")).toHaveAttribute(
+            "dateTime",
+            savedAt,
+        );
+    } finally {
+        useTask.mockReturnValue({ data: null });
+    }
 });

@@ -1,4 +1,34 @@
 import crypto from "node:crypto";
+import {
+    DefaultAzureCredential,
+    ManagedIdentityCredential,
+} from "@azure/identity";
+
+const AZURE_COGNITIVE_SERVICES_SCOPE =
+    "https://cognitiveservices.azure.com/.default";
+let cachedManagedIdentityCredential = null;
+let cachedDefaultAzureCredential = null;
+
+function usesAzureEntraAuth(apiKey) {
+    return (
+        String(process.env.AZURE_REALTIME_AUTH_MODE || "").toLowerCase() ===
+            "entra" ||
+        (!apiKey && Boolean(process.env.WEBSITE_INSTANCE_ID))
+    );
+}
+
+async function getAzureEntraAccessToken() {
+    const credential = process.env.WEBSITE_INSTANCE_ID
+        ? (cachedManagedIdentityCredential ||= new ManagedIdentityCredential())
+        : (cachedDefaultAzureCredential ||= new DefaultAzureCredential());
+    const accessToken = await credential.getToken(
+        AZURE_COGNITIVE_SERVICES_SCOPE,
+    );
+    if (!accessToken?.token) {
+        throw new Error("Azure credential returned no access token");
+    }
+    return accessToken.token;
+}
 
 const REALTIME_MODES = new Set(["transcribe", "translate"]);
 const TRANSCRIBE_DELAYS = new Set([
@@ -215,8 +245,9 @@ export function getRealtimeAudioConfig() {
         process.env.AZURE_OPENAI_REALTIME_TRANSLATE_DEPLOYMENT ||
         DEFAULT_AZURE_REALTIME_TRANSLATE_DEPLOYMENT;
 
+    const useEntraAuth = usesAzureEntraAuth(apiKey);
     const transcribeAvailable = Boolean(
-        endpoint && apiKey && whisperDeployment,
+        endpoint && (useEntraAuth || apiKey) && whisperDeployment,
     );
     const translationBrokerBaseUrl = getRealtimeTranslationBrokerBaseUrl();
     const translationBrokerUrl = getRealtimeTranslationBrokerUrl();
@@ -233,6 +264,7 @@ export function getRealtimeAudioConfig() {
     return {
         endpoint,
         apiKey,
+        useEntraAuth,
         whisperDeployment,
         translateDeployment,
         translationBrokerUrl,
@@ -419,12 +451,16 @@ export async function createRealtimeClientSecret({
     const clientSecretPath = config.paths.transcribeClientSecrets;
     const callsPath = config.paths.transcribeCalls;
 
+    const authHeader = config.useEntraAuth
+        ? { Authorization: `Bearer ${await getAzureEntraAccessToken()}` }
+        : { "api-key": config.apiKey };
+
     const response = await fetch(
         joinAzureUrl(config.endpoint, clientSecretPath),
         {
             method: "POST",
             headers: {
-                "api-key": config.apiKey,
+                ...authHeader,
                 "Content-Type": "application/json",
                 ...(userId
                     ? {

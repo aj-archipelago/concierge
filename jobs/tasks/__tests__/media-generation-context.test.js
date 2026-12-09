@@ -66,3 +66,29 @@ describe("media generation storage identity", () => {
         expect(query).not.toHaveBeenCalled();
     });
 });
+
+it("keeps signed output and prompts in the task result and out of completion logs", async () => {
+    const log = jest.spyOn(console, "log").mockImplementation(() => {});
+    const url =
+        "https://example.blob.core.windows.net/files/art?sig=synthetic-signature";
+    const prompt = "private test prompt";
+    jest.spyOn(handler, "processMediaData").mockResolvedValue(
+        handler.validateCloudUrls({ url }),
+    );
+    jest.spyOn(handler, "handleMediaGenerationCompletion").mockResolvedValue();
+    try {
+        const result = await handler.handleCompletion(
+            "task-1",
+            {},
+            {},
+            { userId: "u", prompt, model: "test" },
+        );
+        expect(result).toMatchObject({ azureUrl: url, prompt });
+        const lines = JSON.stringify(log.mock.calls);
+        expect(lines).toContain("task-1");
+        expect(lines).not.toContain("synthetic-signature");
+        expect(lines).not.toContain(prompt);
+    } finally {
+        jest.restoreAllMocks();
+    }
+});

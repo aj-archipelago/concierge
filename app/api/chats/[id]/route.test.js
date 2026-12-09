@@ -77,6 +77,49 @@ describe("chat message mutations", () => {
         Chat.findOneAndUpdate.mockResolvedValue(mockExistingChat);
     });
 
+    it("saves the stopped reply under the same key as stream completion", async () => {
+        const message = { payload: ["نص الرد"], sender: "concierge" };
+        mockExistingChat.activeSubscriptionId = "run-1";
+        const response = await PUT(
+            createRequest({
+                stopRequested: true,
+                stopSubscriptionId: "run-1",
+                appendMessage: message,
+            }),
+            { params: { id: chatId } },
+        );
+        expect(response.status).toBe(200);
+        expect(appendChatMessage).toHaveBeenCalledWith(
+            mockExistingChat,
+            message,
+            {
+                dedupeKey: "stream:run-1",
+                expectedState: { activeSubscriptionId: "run-1" },
+            },
+        );
+        expect(Chat.findOneAndUpdate).toHaveBeenCalledWith(
+            { _id: chatId, activeSubscriptionId: "run-1" },
+            expect.objectContaining({
+                activeSubscriptionId: null,
+                isChatLoading: false,
+            }),
+        );
+    });
+    it("ignores an old stop after a new stream starts", async () => {
+        mockExistingChat.activeSubscriptionId = "run-2";
+        const response = await PUT(
+            createRequest({
+                stopRequested: true,
+                stopSubscriptionId: "run-1",
+                appendMessage: { payload: "old" },
+            }),
+            { params: { id: chatId } },
+        );
+        expect(response.status).toBe(200);
+        expect(appendChatMessage).not.toHaveBeenCalled();
+        expect(Chat.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
     it("appends one message through the message store", async () => {
         const message = {
             ...mockExistingChat.messages[0],

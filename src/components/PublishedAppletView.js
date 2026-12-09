@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import { openCanvasAppletInChat } from "@/src/utils/openCanvasApplet";
 import { isAppletEmbedMode } from "@/src/utils/appletChrome";
 import { cn } from "@/lib/utils";
+import AppletDiscussionAction from "./apps/AppletDiscussionAction";
 
 export default function PublishedAppletView({
     applet,
@@ -124,6 +125,14 @@ export default function PublishedAppletView({
                     title={app?.name || applet?.name || t("Applets")}
                     compactActions
                 >
+                    <AppletDiscussionAction
+                        applet={{
+                            ...applet,
+                            canEdit:
+                                meta?.canEdit === true ||
+                                meta?.isOwner === true,
+                        }}
+                    />
                     {canAdminCopy && (
                         <HeaderAction
                             variant="default"

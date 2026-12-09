@@ -1,5 +1,6 @@
 "use client";
 
+import { readProductHelp } from "../../content/productHelp";
 import PageHeader from "../../layout/PageHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BookOpen, FileText } from "lucide-react";
@@ -12,7 +13,7 @@ import { LanguageContext } from "../../contexts/LanguageProvider";
 
 function HelpPageContent() {
     const { t } = useTranslation();
-    const { direction } = useContext(LanguageContext);
+    const { direction, language } = useContext(LanguageContext);
     const searchParams = useSearchParams();
     const router = useRouter();
     const tab = searchParams?.get("tab") === "releases" ? "releases" : "guides";
@@ -43,6 +44,23 @@ function HelpPageContent() {
                     </TabsList>
                 </PageHeader>
                 <TabsContent value="guides" className="mt-4">
+                    <div className="mb-7 grid gap-2 sm:grid-cols-2">
+                        {readProductHelp({ locale: language }).entries.map(
+                            (entry) => (
+                                <details
+                                    key={entry.id}
+                                    className="rounded-2xl border border-gray-200 bg-white px-4 dark:border-gray-700 dark:bg-gray-900"
+                                >
+                                    <summary className="min-h-12 cursor-pointer py-4 text-sm font-medium">
+                                        {entry.title}
+                                    </summary>
+                                    <p className="pb-4 text-sm leading-7 text-gray-600 dark:text-gray-300">
+                                        {entry.text}
+                                    </p>
+                                </details>
+                            ),
+                        )}
+                    </div>
                     <HelpGuidesList />
                 </TabsContent>
                 <TabsContent value="releases" className="mt-4">

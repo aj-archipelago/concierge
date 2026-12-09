@@ -1,4 +1,9 @@
 /** @jest-environment node */
+import { assistantChatContext } from "../../../utils/assistant-progress.mjs";
+import { questionContext } from "../../../utils/assistant-coordination.mjs";
+import { issueAgentToolsToken } from "../../../utils/agent-tool-capabilities.mjs";
+import { buildMcpAgentConfigForUser } from "../../../utils/mcp-agent-config";
+import { resolveChatEntitySelection } from "../../_lib/resolveChatEntitySelection";
 import { POST } from "./route";
 import Chat from "../../../models/chat.mjs";
 import { requireColleague } from "../../../utils/colleagues.js";
@@ -18,6 +23,9 @@ const mockChat = {
 };
 let mockObserver;
 const mockUnsubscribe = jest.fn();
+const mockQuery = jest.fn(async () => ({
+    data: { sys_entity_agent: { result: "run-1" } },
+}));
 jest.mock("../../../models/chat.mjs", () => ({
     __esModule: true,
     default: {
@@ -37,9 +45,7 @@ jest.mock("../../../utils/auth", () => ({
 }));
 jest.mock("../../../../../src/graphql", () => ({
     getClient: () => ({
-        query: jest.fn(async () => ({
-            data: { sys_entity_agent: { result: "run-1" } },
-        })),
+        query: mockQuery,
         subscribe: () => ({
             subscribe: (observer) => {
                 mockObserver = observer;
@@ -256,4 +262,71 @@ test("keeps legacy deployment-default chats working when assistant management ha
         expect.objectContaining({ contextId: "ctx-1" }),
         "entity-1",
     );
+});
+
+const deferred = () => {
+    let resolve;
+    const promise = new Promise((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+};
+const waitUntil = async (predicate) => {
+    for (let i = 0; !predicate() && i < 30; i++)
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(predicate()).toBe(true);
+};
+
+test("runs independent preparation concurrently and preserves live system context", async () => {
+    const entity = deferred();
+    const mcp = deferred();
+    resolveChatEntitySelection.mockReturnValueOnce(entity.promise);
+    buildMcpAgentConfigForUser.mockReturnValueOnce(mcp.promise);
+    const question = deferred();
+    const tasks = deferred();
+    const token = deferred();
+    questionContext.mockReturnValueOnce(question.promise);
+    assistantChatContext.mockReturnValueOnce(tasks.promise);
+    issueAgentToolsToken.mockReturnValueOnce(token.promise);
+    const pending = start();
+    await waitUntil(() => buildMcpAgentConfigForUser.mock.calls.length === 1);
+    expect(resolveChatEntitySelection).toHaveBeenCalledTimes(1);
+    expect(mockQuery).not.toHaveBeenCalled();
+    entity.resolve({ entityId: "entity-1", persistedEntityId: "entity-1" });
+    mcp.resolve({ mcpConfig: "{}" });
+    await waitUntil(() => issueAgentToolsToken.mock.calls.length === 1);
+    expect(questionContext).toHaveBeenCalledTimes(1);
+    expect(assistantChatContext).toHaveBeenCalledTimes(1);
+    expect(mockQuery).not.toHaveBeenCalled();
+    question.resolve("Current question");
+    tasks.resolve("Current tasks");
+    token.resolve("capability");
+    const response = await pending;
+    const variables = mockQuery.mock.calls[0][0].variables;
+    expect(variables.chatHistory).toEqual([
+        { role: "user", content: "Write a report" },
+        { role: "system", content: "Current question\n\nCurrent tasks" },
+    ]);
+    expect(variables.agentToolsToken).toBe("capability");
+    expect(response.headers.get("X-Cortex-Request-Id")).toBe("run-1");
+    expect(response.headers.get("Server-Timing")).toMatch(/^preparation;dur=/);
+    await event({ progress: 1, data: JSON.stringify("Done") });
+    await eventsFrom(response);
+});
+
+test("does not mint a capability or call the model when entity access fails", async () => {
+    requireColleague.mockRejectedValueOnce(
+        Object.assign(new Error("Forbidden"), { status: 403 }),
+    );
+    await POST(
+        new Request("http://localhost/api/chats/chat-1/stream", {
+            method: "POST",
+            body: JSON.stringify({
+                conversation: [{ role: "user", content: "Hello" }],
+            }),
+        }),
+        { params: { id: "chat-1" } },
+    );
+    expect(issueAgentToolsToken).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
 });

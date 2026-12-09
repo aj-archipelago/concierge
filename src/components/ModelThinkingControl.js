@@ -1,7 +1,8 @@
 "use client";
 
 import { useContext, useEffect, useId, useRef, useState } from "react";
-import { Brain, ChevronDown, ChevronUp } from "lucide-react";
+import { Brain, ChevronUp } from "lucide-react";
+import ModelPicker from "./ModelPicker";
 import { useTranslation } from "react-i18next";
 import {
     Popover,
@@ -40,7 +41,7 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
     }, [selected, model?.modelId]);
     const level = levels.includes(draft) ? draft : selected;
     const index = levels.indexOf(level);
-    const fixed = levels.length === 1;
+    const fixed = levels.length <= 1;
     const commit = async (next) => {
         if (disabled || fixed || next === lastCommitted.current) return;
         lastCommitted.current = next;
@@ -52,6 +53,13 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
         lastCommitted.current = selected;
         setDraft(selected);
     };
+
+    if (!levels.length)
+        return (
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+                {t("thinkingControl.unsupported")}
+            </p>
+        );
 
     return (
         <div className="min-w-0">
@@ -67,7 +75,9 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
                     {t("thinkingControl.label")}
                 </label>
                 <span className="rounded-full bg-sky-100 px-2.5 py-1 text-xs font-medium text-sky-800 dark:bg-sky-400/10 dark:text-sky-300">
-                    {t(reasoningEffortLevelLabelKey(level))}
+                    {t(reasoningEffortLevelLabelKey(level), {
+                        defaultValue: level || t("thinkingControl.unsupported"),
+                    })}
                 </span>
             </div>
             <div className="relative h-10">
@@ -98,7 +108,9 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
                     step={1}
                     value={index}
                     disabled={disabled || fixed}
-                    aria-valuetext={t(reasoningEffortLevelLabelKey(level))}
+                    aria-valuetext={t(reasoningEffortLevelLabelKey(level), {
+                        defaultValue: level || t("thinkingControl.unsupported"),
+                    })}
                     aria-describedby={`${id}-description`}
                     onChange={(event) =>
                         setDraft(levels[Number(event.target.value)])
@@ -115,7 +127,9 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
                     className={`${styles.slider} relative block h-10 w-full cursor-pointer disabled:cursor-default disabled:opacity-60`}
                 />
             </div>
-            <div className="-mx-2 flex justify-between gap-1">
+            <div
+                className={`-mx-2 gap-1 ${levels.length > 4 ? "grid grid-cols-3 sm:flex sm:flex-wrap sm:justify-between" : "flex justify-between"}`}
+            >
                 {levels.map((item) => (
                     <button
                         key={item}
@@ -128,7 +142,10 @@ export function ThinkingSlider({ model, value, onChange, disabled = false }) {
                         }}
                         className={`min-h-10 min-w-10 rounded-lg px-2 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-default ${item === level ? "font-semibold text-sky-700 dark:text-sky-300" : "text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"}`}
                     >
-                        {t(reasoningEffortLevelLabelKey(item))}
+                        {t(reasoningEffortLevelLabelKey(item), {
+                            defaultValue:
+                                item || t("thinkingControl.unsupported"),
+                        })}
                     </button>
                 ))}
             </div>
@@ -178,36 +195,29 @@ export function ModelThinkingPanel({
                             {icon}
                         </span>
                     )}
-                    <select
+                    <ModelPicker
                         id={id}
-                        aria-label={t("Model")}
-                        value={modelId || ""}
-                        disabled={disabled || !models.length}
-                        onChange={(event) =>
-                            onChange({
-                                model: event.target.value,
+                        models={models}
+                        value={modelId}
+                        disabled={disabled}
+                        onChange={(nextModelId) => {
+                            const nextModel = models.find(
+                                (item) => item.modelId === nextModelId,
+                            );
+                            const effort =
+                                nextModelId !== modelId &&
+                                nextModel?.defaultReasoningEffort
+                                    ? undefined
+                                    : reasoningEffort;
+                            return onChange({
+                                model: nextModelId,
                                 reasoningEffort:
                                     normalizeReasoningEffortForModel(
-                                        models.find(
-                                            (item) =>
-                                                item.modelId ===
-                                                event.target.value,
-                                        ),
-                                        reasoningEffort,
+                                        nextModel,
+                                        effort,
                                     ),
-                            })
-                        }
-                        className="min-h-10 w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white bg-none py-2 pe-8 ps-3 text-sm font-medium text-gray-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 disabled:opacity-60 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-                    >
-                        {models.map((item) => (
-                            <option key={item.modelId} value={item.modelId}>
-                                {t(item.displayName || item.modelId)}
-                            </option>
-                        ))}
-                    </select>
-                    <ChevronDown
-                        aria-hidden="true"
-                        className="pointer-events-none absolute end-2.5 h-4 w-4 text-gray-500 dark:text-gray-400"
+                            });
+                        }}
                     />
                 </div>
             </div>
@@ -232,7 +242,10 @@ export default function ModelThinkingControl({ label, error, ...props }) {
         model,
         props.reasoningEffort,
     );
-    const modelName = t(model?.displayName || props.modelId || "Model");
+    const modelName =
+        props.modelId === "cortex-agent-chat"
+            ? t("modelPicker.automatic")
+            : t(model?.displayName || props.modelId || "Model");
     return (
         <Popover>
             <PopoverTrigger asChild>
@@ -255,7 +268,10 @@ export default function ModelThinkingControl({ label, error, ...props }) {
                         className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400"
                     />
                     <span className="text-sky-700 dark:text-sky-300">
-                        {t(reasoningEffortLevelLabelKey(effort))}
+                        {t(reasoningEffortLevelLabelKey(effort), {
+                            defaultValue:
+                                effort || t("thinkingControl.unsupported"),
+                        })}
                     </span>
                     <ChevronUp
                         aria-hidden="true"

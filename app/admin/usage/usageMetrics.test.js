@@ -340,3 +340,33 @@ it("prices dated OpenAI snapshots using only their configured base model", () =>
         ),
     ).toBeNull();
 });
+
+it("applies the long-context tier to one request and flags an ambiguous aggregate", () => {
+    const prices = {
+        grok: {
+            input: 2,
+            cacheRead: 0.5,
+            output: 6,
+            longContext: {
+                minInputTokens: 200000,
+                input: 4,
+                cacheRead: 1,
+                output: 12,
+            },
+        },
+    };
+    const row = {
+        model: "grok",
+        requests: 1,
+        input_tokens: 100000,
+        cache_read_input_tokens: 100000,
+    };
+    expect(getUsageCostDetails(row, prices)).toMatchObject({
+        complete: true,
+        cost: 0.5,
+    });
+    expect(getUsageCostDetails({ ...row, requests: 2 }, prices)).toMatchObject({
+        complete: false,
+        cost: 0.25,
+    });
+});

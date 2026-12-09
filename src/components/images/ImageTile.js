@@ -7,6 +7,7 @@ import { ImageWithFallback } from "../chat/MediaCard";
 import ProgressUpdate from "../editor/ProgressUpdate";
 import SyncedAudioControl from "./SyncedAudioControl";
 import { getDownloadUrl } from "../../utils/fileDownloadUtils";
+import { useCachedThumbnail } from "../../utils/thumbnailCache";
 import { describeMediaGenerationError } from "../../utils/mediaGenerationErrors";
 import {
     Dialog,
@@ -40,7 +41,20 @@ function ImageTile({
     const url = image?.azureUrl || image?.url;
     // Check if URL is valid (not null, undefined, or "null" string)
     const hasValidUrl = url && url !== "null" && url !== "undefined";
-    const displayUrl = hasValidUrl ? getDownloadUrl(url) : url;
+    const isNonImageTile =
+        image?.type === "video" ||
+        image?.type === "audio" ||
+        String(image?.mimeType || "").startsWith("video/") ||
+        String(image?.mimeType || "").startsWith("audio/");
+    const cachedImageThumb = useCachedThumbnail(
+        hasValidUrl && !isNonImageTile ? url : null,
+        { width: 480 },
+    );
+    const displayUrl = hasValidUrl
+        ? isNonImageTile
+            ? getDownloadUrl(url)
+            : cachedImageThumb || getDownloadUrl(url)
+        : url;
     const { t } = useTranslation();
     const expired = image?.expires ? image.expires < Date.now() / 1000 : false;
     const { cortexRequestId, prompt, result, regenerating, uploading, error } =

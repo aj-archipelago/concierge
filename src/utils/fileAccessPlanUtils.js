@@ -37,6 +37,7 @@ export function buildFileAccessPlan({
     chatId = null,
     includeUserGlobal = true,
     includeUserFiles = includeUserGlobal,
+    workspaceWritable = true,
 }) {
     const targets = [];
 
@@ -127,7 +128,7 @@ export function buildFileAccessPlan({
                 kind: FILE_ACCESS_TARGET_KINDS.APP_SHARED,
                 workspaceId,
                 contextKey: workspaceContextKey,
-                write: true,
+                write: workspaceWritable,
             }),
         );
 

@@ -1,3 +1,4 @@
+import { getBuiltInSkill } from "../../../src/utils/skills.js";
 import { NextResponse } from "next/server";
 import { getCurrentUser, handleError } from "../utils/auth";
 import Skill from "../models/skill";
@@ -58,6 +59,16 @@ export async function POST(request) {
         }
 
         const skillName = name.toLowerCase();
+        if (getBuiltInSkill(skillName))
+            return NextResponse.json(
+                { error: "Built-in skill names are reserved" },
+                { status: 403 },
+            );
+        if (Buffer.byteLength(content, "utf8") > 100000)
+            return NextResponse.json(
+                { error: "SKILL.md must be at most 100 KB" },
+                { status: 413 },
+            );
         const skillPath = `skills/${skillName}`;
 
         let skillMarkdownBody = content;
@@ -68,17 +79,31 @@ export async function POST(request) {
             );
         }
 
-        // Upsert DB record first so validation errors don't leave orphaned blobs
-        const skill = await Skill.findOneAndUpdate(
-            { userId: user.userId, name: skillName },
-            {
+        if (Buffer.byteLength(skillMarkdownBody, "utf8") > 100000)
+            return NextResponse.json(
+                {
+                    error: "SKILL.md must be at most 100 KB including the description",
+                },
+                { status: 413 },
+            );
+
+        // A duplicate create must never overwrite or delete an existing skill.
+        let skill;
+        try {
+            skill = await Skill.create({
                 userId: user.userId,
                 name: skillName,
                 description: summary,
                 path: skillPath,
-            },
-            { upsert: true, new: true, runValidators: true },
-        );
+            });
+        } catch (error) {
+            if (error.code === 11000)
+                return NextResponse.json(
+                    { error: "Skill already exists. Edit it instead." },
+                    { status: 409 },
+                );
+            throw error;
+        }
 
         // Upload SKILL.md to blob storage
         const buffer = Buffer.from(skillMarkdownBody, "utf-8");

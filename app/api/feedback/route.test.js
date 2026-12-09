@@ -5,6 +5,9 @@ import { POST } from "./route";
 jest.mock("../models/feedback", () => ({ create: jest.fn() }));
 jest.mock("../utils/auth", () => ({ getCurrentUser: jest.fn() }));
 
+jest.mock("node:timers/promises", () => ({
+    setTimeout: jest.fn().mockResolvedValue(),
+}));
 const webhook =
     "https://chat.googleapis.com/v1/spaces/feedback-test/messages?key=test&token=secret-test";
 const originalFetch = global.fetch;
@@ -142,6 +145,7 @@ it("preserves saved feedback if Chat fails and never logs the webhook or provide
     await flush();
     expect(response.status).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(Feedback.create).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(log.mock.calls)).not.toContain("secret-test");
     expect(log).toHaveBeenCalledWith(
         "Feedback Google Chat notification failed",
@@ -193,4 +197,15 @@ it("keeps feedback in admin without falling back to Slack when the Chat hook is 
     expect((await POST(request({ message: "Saved" }))).status).toBe(200);
     await flush();
     expect(fetch).not.toHaveBeenCalled();
+});
+
+it("retries rate-limited delivery without saving a second feedback record", async () => {
+    fetch.mockResolvedValueOnce({ ok: false, status: 429 });
+    const response = await POST(request({ message: "Retry notification" }));
+    await flush();
+    expect(response.status).toBe(200);
+    expect(Feedback.create).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    expect(payload(1)).toEqual(payload(0));
 });

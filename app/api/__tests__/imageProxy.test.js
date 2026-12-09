@@ -77,6 +77,7 @@ describe("image proxy media responses", () => {
             "https://storage.example/video.mp4",
             {
                 headers: { Range: "bytes=0-0" },
+                signal: req.signal,
                 redirect: "manual",
             },
         );
@@ -123,10 +124,47 @@ describe("image proxy media responses", () => {
             "https://storage.example/video.mp4?fresh=sas",
             {
                 headers: { Range: "bytes=0-0" },
+                signal: req.signal,
                 redirect: "manual",
             },
         );
         expect(res.status).toBe(206);
+    });
+
+    it("delivers media before the upstream finishes and cancels unread bytes", async () => {
+        let producer;
+        const cancel = jest.fn();
+        const upstream = new Response(
+            new ReadableStream({
+                start(controller) {
+                    producer = controller;
+                    controller.enqueue(new TextEncoder().encode("first bytes"));
+                },
+                cancel,
+            }),
+            { headers: { "content-type": "video/mp4" } },
+        );
+        global.fetch = jest.fn(async () => upstream);
+        const pending = GET(
+            new Request(
+                "http://localhost/api/image-proxy?url=https%3A%2F%2Fstorage.example%2Fvideo.mp4",
+            ),
+        );
+        const response = await Promise.race([
+            pending,
+            new Promise((resolve) => setTimeout(() => resolve(null), 100)),
+        ]);
+        if (!response) {
+            producer.close();
+            await pending;
+        }
+        expect(response).not.toBeNull();
+        const reader = response.body.getReader();
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+            "first bytes",
+        );
+        await reader.cancel();
+        expect(cancel).toHaveBeenCalledTimes(1);
     });
 
     it("refreshes expired HTML artifacts and returns a private attachment", async () => {

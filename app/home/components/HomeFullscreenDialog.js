@@ -6,12 +6,15 @@ import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LanguageContext } from "@/src/contexts/LanguageProvider";
 
+const NOOP = () => {};
+
 export default function HomeFullscreenDialog({
     title,
     onClose,
     children,
     testId,
     compact = false,
+    preventDismiss = false,
     actions,
 }) {
     const { t } = useTranslation();
@@ -20,8 +23,8 @@ export default function HomeFullscreenDialog({
     return (
         <Dialog
             open
-            onClose={onClose}
-            initialFocus={closeRef}
+            onClose={preventDismiss ? NOOP : onClose}
+            initialFocus={preventDismiss ? undefined : closeRef}
             dir={direction}
             data-testid={testId}
             className="relative z-50"
@@ -52,16 +55,18 @@ export default function HomeFullscreenDialog({
                             {title}
                         </Dialog.Title>
                         {actions}
-                        <button
-                            ref={closeRef}
-                            type="button"
-                            onClick={onClose}
-                            aria-label={t("Close")}
-                            title={t("Close")}
-                            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100"
-                        >
-                            <X className="h-5 w-5" aria-hidden="true" />
-                        </button>
+                        {!preventDismiss && (
+                            <button
+                                ref={closeRef}
+                                type="button"
+                                onClick={onClose}
+                                aria-label={t("Close")}
+                                title={t("Close")}
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100"
+                            >
+                                <X className="h-5 w-5" aria-hidden="true" />
+                            </button>
+                        )}
                     </div>
                     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                         {children}

@@ -14,6 +14,7 @@ import {
     hydrateMissingAppletImageVariants,
 } from "../api/canvas-applets/app-records";
 import { resolveShareAccess } from "../api/utils/shareAccess";
+import { readAppletViewMeta } from "../api/utils/appletViewMeta";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +30,20 @@ async function readHomeAppletHtml() {
     }
 
     try {
-        const { html } = await resolveAppletRuntimeHtml(user, homeAppletId);
-        return { html, user };
+        const { html, applet } = await resolveAppletRuntimeHtml(
+            user,
+            homeAppletId,
+        );
+        const meta = await readAppletViewMeta(applet, user);
+        return {
+            html,
+            user,
+            applet: {
+                appletId: String(applet._id),
+                name: applet.name,
+                canEdit: meta?.canEdit === true,
+            },
+        };
     } catch (error) {
         console.warn(
             "Home page falling back to the default Home layout because the configured home applet could not be loaded:",
@@ -95,6 +108,7 @@ async function readHomeAppletDirectory(user) {
 
             return {
                 appletId: entry.appletId,
+                canEdit: access.isOwner === true || access.role === "editor",
                 name: app.name || applet.name || "Untitled Applet",
                 slug: app.slug || null,
                 listedInStore: app.listedInStore,
@@ -141,9 +155,9 @@ async function renderHomeAppletDirectory(user) {
 }
 
 export default async function page() {
-    const { html: homeHtml, user } = await readHomeAppletHtml();
+    const { html: homeHtml, user, applet } = await readHomeAppletHtml();
     if (homeHtml) {
-        return <HomeOutputSandbox html={homeHtml} />;
+        return <HomeOutputSandbox html={homeHtml} applet={applet} />;
     }
 
     return renderHomeAppletDirectory(user);

@@ -1,5 +1,6 @@
 import React from "react";
 import {
+    act,
     fireEvent,
     render,
     screen,
@@ -11,6 +12,7 @@ import Sidebar, {
     orderSidebarNavigationItems,
     shouldForceCollapse,
 } from "../Sidebar";
+import SidebarBrand from "../SidebarBrand";
 import {
     useAddChat,
     useDeleteChat,
@@ -136,6 +138,7 @@ jest.mock("../../../config", () => ({
     __esModule: true,
     default: {
         global: {
+            siteTitle: "Concierge",
             getLogo: () => "/logo.png",
             getSidebarLogo: () => <span>Logo</span>,
         },
@@ -582,10 +585,10 @@ describe("Sidebar navigation", () => {
         ).toBeInTheDocument();
         expect(screen.queryByText("Daily pulse")).not.toBeInTheDocument();
         fireEvent.click(screen.getByTestId("sidebar-colleagues-button"));
-        expect(mockPush).toHaveBeenCalledWith("/colleagues?view=recent");
+        expect(mockPush).toHaveBeenCalledWith("/tasks");
     });
 
-    it("opens Recent from the dot for an unread colleague message", () => {
+    it("opens Tasks from the dot for an unread colleague message", () => {
         mockInboxRequests = [{ type: "colleague-message", read: false }];
         const onNavigate = jest.fn();
         renderSidebar({ isMobile: true, onNavigate });
@@ -593,11 +596,11 @@ describe("Sidebar navigation", () => {
             screen.getByTestId("sidebar-colleagues-unread-dot"),
         ).toBeInTheDocument();
         fireEvent.click(screen.getByTestId("sidebar-colleagues-button"));
-        expect(mockPush).toHaveBeenCalledWith("/colleagues?view=recent");
+        expect(mockPush).toHaveBeenCalledWith("/tasks");
         expect(onNavigate).toHaveBeenCalledTimes(1);
     });
 
-    it("opens Team without a dot when messages are read or unrelated", () => {
+    it("opens Tasks without a dot when messages are read or unrelated", () => {
         mockInboxRequests = [
             { type: "colleague-message", read: true },
             { type: "share-request", read: false },
@@ -608,7 +611,7 @@ describe("Sidebar navigation", () => {
             screen.queryByTestId("sidebar-colleagues-unread-dot"),
         ).not.toBeInTheDocument();
         fireEvent.click(screen.getByTestId("sidebar-colleagues-button"));
-        expect(mockPush).toHaveBeenCalledWith("/colleagues?view=team");
+        expect(mockPush).toHaveBeenCalledWith("/tasks");
     });
 
     it("keeps chat titles out of the compact rail, reserves chat-list space, and links Chats to /chat", () => {
@@ -803,7 +806,7 @@ describe("Sidebar navigation", () => {
             screen.queryByTestId("sidebar-automations-button"),
         ).not.toBeInTheDocument();
         fireEvent.click(screen.getByTestId("sidebar-colleagues-button"));
-        expect(mockPush).toHaveBeenCalledWith("/colleagues?view=team");
+        expect(mockPush).toHaveBeenCalledWith("/tasks");
     });
 
     it("collapses inline chat history, persists the choice, and keeps the history link", () => {
@@ -1330,6 +1333,38 @@ describe("Sidebar navigation", () => {
         await waitFor(() => {
             expect(sidebar).toHaveClass("w-14");
         });
+    });
+
+    it("keeps About open without retracting the rail, then retracts on outside dismissal", async () => {
+        renderSidebar({
+            isCollapsed: true,
+            renderHeader: ({ collapsed, onOpenChange }) => (
+                <SidebarBrand
+                    collapsed={collapsed}
+                    onOpenChange={onOpenChange}
+                />
+            ),
+        });
+        const sidebar = screen.getByTestId("sidebar");
+        fireEvent.mouseEnter(sidebar);
+        await waitFor(() => expect(sidebar).toHaveClass("w-56"));
+        fireEvent.click(screen.getByRole("button", { name: "About {{name}}" }));
+        const card = await screen.findByRole("dialog", {
+            name: "About {{name}}",
+        });
+
+        fireEvent.mouseLeave(sidebar);
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+        });
+        expect(card).toBeVisible();
+        expect(sidebar).toHaveClass("w-56");
+
+        fireEvent.pointerDown(screen.getByTestId("sidebar-about-dismiss"), {
+            pointerType: "mouse",
+        });
+        await waitFor(() => expect(card).not.toBeInTheDocument());
+        expect(sidebar).toHaveClass("w-14");
     });
 
     it("keeps collapsed labels hidden until delayed hover expansion starts", async () => {

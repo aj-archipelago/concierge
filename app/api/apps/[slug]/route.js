@@ -7,7 +7,10 @@ import {
     getAppletVersionBlobPath,
     resolvePublishedAppletContent,
 } from "../../canvas-applets/versioning";
-import { buildAppletViewMeta } from "../../utils/appletViewMeta";
+import {
+    buildAppletViewMeta,
+    readAppletViewMeta,
+} from "../../utils/appletViewMeta";
 
 /** Safe shape for public /apps/[slug] — no messages, suggestions, or draft versions. */
 async function toPublicAppletPayload(applet) {
@@ -85,7 +88,7 @@ export async function GET(request, { params }) {
             return NextResponse.json({
                 app,
                 applet: await toPublicAppletPayload(applet),
-                meta: buildAppletViewMeta(applet.owner, currentUser),
+                meta: await readAppletViewMeta(applet, currentUser),
             });
         }
 

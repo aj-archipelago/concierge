@@ -117,6 +117,27 @@ describe("/media-helper route", () => {
         expect(init.method).toBe("DELETE");
     });
 
+    test.each([
+        [true, 499],
+        [false, 502],
+    ])(
+        "distinguishes client cancellation (%s) from an upstream abort",
+        async (cancel, status) => {
+            const controller = new AbortController();
+            const request = new Request(
+                "https://concierge.test/media-helper?hash=h",
+                {
+                    signal: controller.signal,
+                },
+            );
+            global.fetch.mockImplementationOnce(async () => {
+                if (cancel) controller.abort();
+                throw new DOMException("Request aborted", "AbortError");
+            });
+            expect((await GET(request)).status).toBe(status);
+        },
+    );
+
     test("rejects unauthorized requests before forwarding", async () => {
         isRequestAuthorized.mockReturnValue(false);
         const request = new Request("https://concierge.test/media-helper", {

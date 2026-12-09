@@ -19,6 +19,10 @@ describe("buildMcpAgentConfigForUser", () => {
     const originalFetch = global.fetch;
 
     beforeEach(() => {
+        process.env.SLACK_CLIENT_ID = "slack-client";
+        process.env.SLACK_CLIENT_SECRET = "slack-secret";
+        process.env.GITHUB_CLIENT_ID = "github-client";
+        process.env.GITHUB_CLIENT_SECRET = "github-secret";
         jest.spyOn(console, "log").mockImplementation(() => {});
         jest.spyOn(console, "warn").mockImplementation(() => {});
     });
@@ -65,6 +69,42 @@ describe("buildMcpAgentConfigForUser", () => {
         ]);
     });
 
+    it("refreshes and discloses only the selected hosted Task transport", async () => {
+        const user = makeUser({
+            atlassian: {
+                type: "streamable-http",
+                url: "https://mcp.atlassian.com/v1/mcp",
+                headers: {
+                    Authorization: "Bearer jira-access",
+                    "X-Atlassian-Cloud-Id": "cloud",
+                },
+                cloudId: "cloud",
+                refreshToken: "jira-refresh",
+            },
+            github: {
+                type: "streamable-http",
+                url: "https://example.org/github",
+                headers: { Authorization: "Bearer private" },
+                refreshToken: "other-refresh",
+                expiresAt: 1,
+            },
+        });
+        global.fetch = jest.fn();
+        const config = await buildMcpAgentConfigForUser(user, {
+            headless: true,
+            allowedServerKeys: ["atlassian"],
+        });
+        expect(JSON.parse(config.mcpConfig)).toEqual({
+            atlassian: {
+                type: "streamable-http",
+                url: user.mcpServers.atlassian.url,
+                headers: user.mcpServers.atlassian.headers,
+            },
+        });
+        expect(config.mcpAvailableServers).toBeNull();
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(user.mcpServers.github.refreshToken).toBe("other-refresh");
+    });
     it("resolves and persists the Atlassian cloud ID when missing", async () => {
         global.fetch = jest.fn().mockResolvedValue({
             ok: true,
@@ -255,3 +295,11 @@ describe("refreshMcpServerConfig", () => {
         );
     });
 });
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

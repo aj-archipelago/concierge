@@ -52,3 +52,26 @@ test("compact Home dialogs carry RTL direction into their portal", () => {
     );
     expect(screen.getByRole("dialog")).toHaveAttribute("dir", "rtl");
 });
+
+test("preventDismiss hides Close and ignores Escape and outside dismissal", () => {
+    const onClose = jest.fn();
+    render(
+        <HomeFullscreenDialog
+            compact
+            preventDismiss
+            title="Building"
+            onClose={onClose}
+        >
+            <button>Cancel</button>
+        </HomeFullscreenDialog>,
+    );
+    expect(
+        screen.queryByRole("button", { name: "Close" }),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), {
+        key: "Escape",
+    });
+    fireEvent.mouseDown(document.body);
+    fireEvent.click(document.body);
+    expect(onClose).not.toHaveBeenCalled();
+});

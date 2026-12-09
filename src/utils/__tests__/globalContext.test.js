@@ -16,6 +16,9 @@ describe("globalContext", () => {
         expect(context).toContain("LoadSkill");
         expect(context).toContain("SubmitFeedback");
         expect(context).toContain("Standalone generated files");
+        expect(context).toContain("Save each finished article separately");
+        expect(context).toContain("as soon as it is ready");
+        expect(context).toContain("Honor requests for inline text or no files");
         expect(context).toContain("/workspace/files/chats/<chatId>/");
         expect(context).toContain("fileRef");
         expect(context).toContain("`articles`");

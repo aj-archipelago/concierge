@@ -26,7 +26,7 @@ The Cortex delivery pathway is service-to-service on the existing internal Corte
 
 ## Paired rollout
 
-Web may be staged operator-only for gateway canaries; public access waits for assignment-aware workers and old-revision retirement.
+Colleague-assigned jobs require assignment-aware consumers. Stage the web gateway for canaries and keep colleague task creation gated until incompatible workers have retired.
 
 1. Validate and deploy Cortex first, including the new pathways and entity persistence fields.
 2. Deploy Concierge workers with assignment-aware execution and outbox delivery.

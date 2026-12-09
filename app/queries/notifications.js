@@ -8,6 +8,9 @@ import axios from "../utils/axios-client";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AuthContext } from "../../src/App";
 import { applyChatTaskStatusToActiveChats } from "../../src/utils/chatsUnread";
+import { isMediaModelTemporarilyUnavailable } from "../../src/utils/mediaAvailability";
+import { useTranslation } from "react-i18next";
+import { toast } from "react-toastify";
 
 const clientSideCompletionHandlers = {
     "subtitle-translate": async ({ refetchUserState }) => {
@@ -33,6 +36,22 @@ const clientSideCompletionHandlers = {
         queryClient.invalidateQueries({ queryKey: ["currentUserDigest"] });
     },
 };
+
+function invalidateChatForFileReviewTask(queryClient, task) {
+    if (
+        task?.type !== "file-review" ||
+        !["completed", "failed"].includes(task?.status)
+    ) {
+        return;
+    }
+    const chatId = task?.invokedFrom?.chatId;
+    if (chatId) {
+        queryClient.invalidateQueries({
+            queryKey: ["chat", String(chatId)],
+        });
+    }
+    queryClient.invalidateQueries({ queryKey: ["chats"] });
+}
 
 export function runClientSideCompletionHandler(
     task,
@@ -389,6 +408,7 @@ export function useInbox(showDismissed = false) {
                 queryKey: ["tasks", id],
             });
             applyChatTaskStatusToActiveChats(queryClient, item);
+            invalidateChatForFileReviewTask(queryClient, item);
         });
     }, [query.data?.requests, queryClient, refetchUserState]);
 
@@ -526,6 +546,7 @@ export function useInbox(showDismissed = false) {
                 queryKey: ["tasks", id],
             });
             applyChatTaskStatusToActiveChats(queryClient, task);
+            invalidateChatForFileReviewTask(queryClient, task);
         });
 
         // Keep sidebar gray pulse in sync while chat-sourced tasks are running.
@@ -731,11 +752,19 @@ export function useCancelTask() {
 export function useInfiniteInbox() {
     return useInfiniteQuery({
         queryKey: ["inbox", "infinite", true],
-        queryFn: async ({ pageParam = 1 }) => {
-            const response = await fetch(
+        initialPageParam: 1,
+        queryFn: async ({ pageParam = 1, signal }) => {
+            const { data } = await axios.get(
                 `/api/inbox?showDismissed=true&page=${pageParam}&limit=10`,
+                { signal },
             );
-            return response.json();
+            if (
+                !Array.isArray(data?.requests) ||
+                data.requests.some((item) => !item?._id)
+            ) {
+                throw new Error("Invalid inbox response");
+            }
+            return data;
         },
         refetchInterval: 5000,
         refetchIntervalInBackground: false,
@@ -752,9 +781,20 @@ export function useInfiniteTasks() {
 
 export function useRunTask() {
     const queryClient = useQueryClient();
+    const { t } = useTranslation();
 
     return useMutation({
         mutationFn: async (taskData) => {
+            if (
+                taskData.type === "media-generation" &&
+                isMediaModelTemporarilyUnavailable(taskData.model)
+            ) {
+                const message = t("mediaAvailability.modelUnavailable");
+                toast.info(message, {
+                    toastId: "media-temporarily-unavailable",
+                });
+                throw new Error(message);
+            }
             const response = await axios.post("/api/tasks", taskData);
             return response.data;
         },

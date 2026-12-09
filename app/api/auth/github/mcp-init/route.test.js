@@ -14,6 +14,13 @@ jest.mock("../../../utils/auth", () => ({
     getCurrentUser: jest.fn(),
 }));
 
+jest.mock("../../../utils/connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));
+
 import { getCurrentUser } from "../../../utils/auth";
 import { POST } from "./route";
 

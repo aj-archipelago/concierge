@@ -6,6 +6,7 @@ import {
     selectImageReferencesWithinLimits,
     validateImageReferenceLimits,
 } from "../mediaReferenceLimits";
+import { isFullVideoRole } from "../../../utils/mediaVideoFrameReferences";
 import { AUDIO_EXTENSIONS } from "../../../utils/mediaUtils";
 
 const LOADING_STATE_DELAY_MS = 1000;
@@ -13,7 +14,6 @@ const IMAGE_ONLY_AUDIO_PROMPT = "Image-only music generation";
 const REFERENCE_MEDIA_PROMPT = "Media generation from references";
 export const MAX_INPUT_IMAGE_REFERENCES = 30;
 export const MAX_INPUT_VIDEO_REFERENCES = 10;
-const VIDEO_EXTEND_REFERENCE_ROLE = "extend";
 
 function getInputImageFieldName(base, index) {
     return index === 0 ? base : `${base}${index + 1}`;
@@ -153,6 +153,19 @@ export function applyInputVideoReference(taskData, video, index, preferGcs) {
     if (video?.hash) {
         taskData[getInputVideoFieldName("inputVideoHash", index)] = video.hash;
     }
+    if (video?.sizeBytes != null)
+        taskData[getInputVideoFieldName("inputVideoSizeBytes", index)] =
+            video.sizeBytes;
+    if (video?.frameRate != null)
+        taskData[getInputVideoFieldName("inputVideoFrameRate", index)] =
+            video.frameRate;
+    if (video?.duration != null)
+        taskData[getInputVideoFieldName("inputVideoDuration", index)] =
+            video.duration;
+    const mimeType = video?.mimeType || video?.contentType;
+    if (mimeType)
+        taskData[getInputVideoFieldName("inputVideoMimeType", index)] =
+            mimeType;
 }
 
 export function applyInputAudioReference(taskData, media) {
@@ -259,10 +272,10 @@ function getInputImageRole(image, rolesById) {
     return rolesById?.[id] || image?.inputImageRole || "";
 }
 
-function isVideoExtendReference(media, rolesById) {
+function isFullVideoReference(media, rolesById) {
     return (
         media?.type === "video" &&
-        getInputImageRole(media, rolesById) === VIDEO_EXTEND_REFERENCE_ROLE
+        isFullVideoRole(getInputImageRole(media, rolesById))
     );
 }
 
@@ -270,7 +283,7 @@ function isUsableGenerationReference(media, rolesById) {
     if (media?.type === "image") {
         return hasUsableInputImageUrl(media);
     }
-    if (isVideoExtendReference(media, rolesById)) {
+    if (isFullVideoReference(media, rolesById)) {
         return hasUsableInputVideoUrl(media);
     }
     return false;
@@ -435,7 +448,7 @@ export const useMediaGeneration = ({
                         image,
                         inputImageRolesById,
                     );
-                    const isVideoExtend = isVideoExtendReference(
+                    const isFullVideo = isFullVideoReference(
                         image,
                         inputImageRolesById,
                     );
@@ -471,7 +484,7 @@ export const useMediaGeneration = ({
                         // Pass tags from input image for inheritance
                         inputTags: inputTags,
                     };
-                    if (isVideoExtend) {
+                    if (isFullVideo) {
                         applyInputVideoReference(taskData, image, 0, preferGcs);
                         applyInputVideoRole(taskData, referenceRole, 0);
                     } else {
@@ -504,7 +517,7 @@ export const useMediaGeneration = ({
                             tags: inputTags,
                         };
 
-                        if (isVideoExtend) {
+                        if (isFullVideo) {
                             applyStoredInputVideoReference(
                                 mediaItemData,
                                 image,
@@ -564,7 +577,7 @@ export const useMediaGeneration = ({
                 (item) => item.type === "image",
             );
             const selectedVideoObjects = selectedReferenceObjects.filter(
-                (item) => isVideoExtendReference(item, inputImageRolesById),
+                (item) => isFullVideoReference(item, inputImageRolesById),
             );
 
             const effectiveSettings = sanitizeMediaSettings(settings);

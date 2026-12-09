@@ -1,19 +1,13 @@
 import React from "react";
+import { toast } from "react-toastify";
+import { v4 as uuid } from "uuid";
 import "highlight.js/styles/github.css";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import { useIdleConversationOpening } from "../../hooks/useIdleConversationOpening";
 import { usePortal } from "../../contexts/PortalContext";
-import {
-    Paperclip,
-    XCircle,
-    StopCircle,
-    Send,
-    Mic,
-    MicOff,
-    Copy,
-} from "lucide-react";
+import { Paperclip, XCircle, Send, Mic, MicOff, Copy } from "lucide-react";
 import TextareaAutosize from "react-textarea-autosize";
 import { useTranslation } from "react-i18next";
 import { useGetActiveChatId } from "../../../app/queries/chats";
@@ -58,7 +52,7 @@ function readStoredDraft(chatId) {
     }
 }
 
-function writeStoredDraft(chatId, value) {
+function writeStoredDraft(chatId, value, messageId) {
     if (!chatId || typeof window === "undefined") return;
 
     try {
@@ -66,7 +60,7 @@ function writeStoredDraft(chatId, value) {
         const drafts = stored ? JSON.parse(stored) : {};
 
         if (value) {
-            drafts[chatId] = value;
+            drafts[chatId] = messageId ? { text: value, messageId } : value;
         } else {
             delete drafts[chatId];
         }
@@ -106,11 +100,16 @@ const MessageInput = React.memo(
         ref,
     ) {
         const { t, i18n } = useTranslation();
-        const queryChatId = useGetActiveChatId();
-        // Prefer the prop (available immediately) over the async query
-        // to avoid a race condition where the query resolves after the
-        // user has already started typing, wiping their input.
-        const activeChatId = chatIdProp || queryChatId;
+        const hasExplicitChatIdProp = chatIdProp !== undefined;
+        const queryChatId = useGetActiveChatId({
+            enabled: !hasExplicitChatIdProp,
+        });
+        // Prefer an explicit chatId prop (even while empty/loading) over the
+        // global active-chat query so this composer never falls back to another
+        // browser window's active chat or wipes/overwrites its draft.
+        const activeChatId = hasExplicitChatIdProp
+            ? chatIdProp || null
+            : queryChatId;
         const textareaRef = useRef(null);
         const requestFocus = React.useCallback(() => {
             if (!textareaRef.current) return;
@@ -131,9 +130,16 @@ const MessageInput = React.memo(
         chatIdRef.current = activeChatId;
         const inputRef = useRef(inputValue);
         inputRef.current = inputValue;
-        const hasSpeechRecognition =
-            typeof window !== "undefined" &&
-            !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+        // The first browser render must match the server. Inserting the mic
+        // during hydration replaces the composer and can discard early typing.
+        const [hasSpeechRecognition, setHasSpeechRecognition] = useState(false);
+        useEffect(() => {
+            setHasSpeechRecognition(
+                Boolean(
+                    window.SpeechRecognition || window.webkitSpeechRecognition,
+                ),
+            );
+        }, []);
         const [initializedForChat, setInitializedForChat] = useState(null);
         const prevChatIdRef = useRef(null);
         const [lengthLimitAlert, setLengthLimitAlert] = useState({
@@ -175,7 +181,8 @@ const MessageInput = React.memo(
             }
             if (initializedForChat === activeChatId) return;
 
-            setInputValue(readStoredDraft(activeChatId));
+            const draft = readStoredDraft(activeChatId);
+            setInputValue(typeof draft === "string" ? draft : draft.text || "");
             setInitializedForChat(activeChatId);
         }, [activeChatId, initializedForChat]);
 
@@ -234,6 +241,7 @@ const MessageInput = React.memo(
         );
         const [isDragging, setIsDragging] = useState(false);
         const isSendingRef = useRef(false);
+        const pendingInjection = useRef(null);
 
         useIdleConversationOpening({
             ...idleOpening,
@@ -406,8 +414,64 @@ const MessageInput = React.memo(
 
         const handleFormSubmit = async (event) => {
             event.preventDefault();
-            if (isUploadingMedia) {
-                return; // Prevent submission if a file is uploading
+            if (
+                isUploadingMedia ||
+                (pendingInjection.current &&
+                    pendingInjection.current.chatId === activeChatId)
+            ) {
+                return;
+            }
+
+            if (isStreaming || loading) {
+                if (
+                    !inputValue ||
+                    !onInjectMessage ||
+                    viewingReadOnlyChat ||
+                    sendBlocked
+                )
+                    return;
+                const wasMicOn = isListening;
+                if (wasMicOn) stopMic();
+                const stored = readStoredDraft(activeChatId);
+                const messageId =
+                    (stored?.text === inputValue && stored.messageId) || uuid();
+                const attempt = { chatId: activeChatId, messageId };
+                pendingInjection.current = attempt;
+                writeStoredDraft(activeChatId, inputValue, messageId);
+                let accepted = false;
+                try {
+                    accepted = await onInjectMessage(inputValue, messageId);
+                } catch (error) {
+                    console.error("Follow-up delivery is unconfirmed", error);
+                } finally {
+                    if (pendingInjection.current === attempt)
+                        pendingInjection.current = null;
+                }
+                if (
+                    accepted &&
+                    readStoredDraft(activeChatId)?.messageId === messageId
+                ) {
+                    writeStoredDraft(activeChatId, "");
+                }
+                if (chatIdRef.current !== activeChatId || !textareaRef.current)
+                    return;
+                if (accepted && inputRef.current === inputValue)
+                    setInputValue("");
+                if (!accepted)
+                    toast.error(
+                        t(
+                            "Follow-up delivery is unconfirmed. Check the chat before sending again.",
+                        ),
+                    );
+                requestFocus();
+                if (wasMicOn) {
+                    baseRef.current =
+                        accepted && inputRef.current === inputValue
+                            ? ""
+                            : inputRef.current;
+                    startMic();
+                }
+                return;
             }
 
             // Prevent duplicate sends - check both loading prop and sending lock ref
@@ -615,7 +679,7 @@ const MessageInput = React.memo(
                 ) : null}
                 <div
                     className={classNames(
-                        "rounded-md border-2 mt-1",
+                        "rounded-xl border mt-1 focus-within:border-emerald-600 dark:focus-within:border-emerald-400",
                         isDragging
                             ? "border-sky-500 border-dashed bg-sky-50 dark:bg-sky-900/20"
                             : "border-gray-300 dark:border-gray-500",
@@ -644,66 +708,11 @@ const MessageInput = React.memo(
                     <form
                         onSubmit={handleFormSubmit}
                         className={classNames(
-                            "flex items-end rounded-md",
+                            "rounded-md",
                             showFileUpload && "pt-2",
                         )}
                     >
-                        {enableRag && (
-                            <div className="flex items-end px-3 pb-2.5">
-                                {!showFileUpload ? (
-                                    <button
-                                        type="button"
-                                        data-testid="file-plus-button"
-                                        disabled={
-                                            !activeChatId || viewingReadOnlyChat
-                                        }
-                                        onClick={() => {
-                                            if (
-                                                activeChatId &&
-                                                !viewingReadOnlyChat
-                                            ) {
-                                                setShowFileUpload(true);
-                                            }
-                                        }}
-                                        className={`rounded-full flex items-center justify-center ${
-                                            activeChatId && !viewingReadOnlyChat
-                                                ? "hover:bg-gray-100 dark:hover:bg-gray-700"
-                                                : "cursor-not-allowed opacity-50"
-                                        }`}
-                                        title={
-                                            viewingReadOnlyChat
-                                                ? t("Read-only mode")
-                                                : !activeChatId
-                                                  ? t(
-                                                        "File upload requires an active chat",
-                                                    )
-                                                  : t("Upload files")
-                                        }
-                                    >
-                                        <Paperclip
-                                            className={`w-5 h-5 ${
-                                                activeChatId &&
-                                                !viewingReadOnlyChat
-                                                    ? "text-gray-500"
-                                                    : "text-gray-400"
-                                            }`}
-                                        />
-                                    </button>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        data-testid="hide-file-upload-button"
-                                        onClick={() => {
-                                            setShowFileUpload(false);
-                                        }}
-                                        className="hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full flex items-center justify-center"
-                                    >
-                                        <XCircle className="w-5 h-5 text-gray-500" />
-                                    </button>
-                                )}
-                            </div>
-                        )}
-                        <div className="relative grow flex items-end">
+                        <div className="relative flex">
                             <SlashCommandMenu
                                 visible={
                                     inputValue.startsWith("/") &&
@@ -743,8 +752,8 @@ const MessageInput = React.memo(
                                 ref={textareaRef}
                                 typeahead="none"
                                 className={classNames(
-                                    `w-full border-0 outline-none focus:shadow-none text-base md:text-sm [.docked_&]:md:text-sm focus:ring-0 pt-2 resize-none bg-transparent dark:bg-transparent`,
-                                    enableRag ? "px-1" : "px-3 rounded-s",
+                                    `w-full border-0 outline-none focus:shadow-none text-base md:text-sm [.docked_&]:md:text-sm focus:ring-0 pt-3 pb-1 resize-none bg-transparent dark:bg-transparent`,
+                                    "px-3",
                                     viewingReadOnlyChat
                                         ? "text-gray-400 dark:text-gray-400 cursor-not-allowed placeholder:text-gray-400 dark:placeholder:text-gray-400"
                                         : "",
@@ -772,35 +781,6 @@ const MessageInput = React.memo(
                                         )
                                             return;
 
-                                        // While streaming, inject the message into the running agent loop
-                                        if (
-                                            (isStreaming || loading) &&
-                                            inputValue &&
-                                            onInjectMessage
-                                        ) {
-                                            const wasMicOn = isListening;
-                                            if (wasMicOn) stopMic();
-                                            onInjectMessage(inputValue);
-                                            setInputValue("");
-                                            writeStoredDraft(activeChatId, "");
-                                            requestFocus();
-                                            if (wasMicOn) {
-                                                baseRef.current = "";
-                                                startMic();
-                                            }
-                                            return;
-                                        }
-
-                                        // Immediately check upload state and sending lock to prevent race conditions
-                                        if (
-                                            isUploadingMedia ||
-                                            isSendingRef.current ||
-                                            sendBlocked ||
-                                            loading
-                                        ) {
-                                            // Preventing submission during inappropriate times
-                                            return;
-                                        }
                                         handleFormSubmit(e);
                                     }
                                 }}
@@ -1122,6 +1102,65 @@ const MessageInput = React.memo(
                                 spellCheck="true"
                                 inputMode="text"
                             />
+                        </div>
+                        <div className="flex items-center gap-1 px-1.5 pb-1">
+                            {enableRag && (
+                                <div className="flex shrink-0">
+                                    {!showFileUpload ? (
+                                        <button
+                                            type="button"
+                                            data-testid="file-plus-button"
+                                            disabled={
+                                                !activeChatId ||
+                                                viewingReadOnlyChat
+                                            }
+                                            onClick={() => {
+                                                if (
+                                                    activeChatId &&
+                                                    !viewingReadOnlyChat
+                                                ) {
+                                                    setShowFileUpload(true);
+                                                }
+                                            }}
+                                            className={`flex size-11 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+                                                activeChatId &&
+                                                !viewingReadOnlyChat
+                                                    ? "hover:bg-gray-100 dark:hover:bg-gray-700"
+                                                    : "cursor-not-allowed opacity-50"
+                                            }`}
+                                            title={
+                                                viewingReadOnlyChat
+                                                    ? t("Read-only mode")
+                                                    : !activeChatId
+                                                      ? t(
+                                                            "File upload requires an active chat",
+                                                        )
+                                                      : t("Upload files")
+                                            }
+                                        >
+                                            <Paperclip
+                                                className={`w-5 h-5 ${
+                                                    activeChatId &&
+                                                    !viewingReadOnlyChat
+                                                        ? "text-gray-500"
+                                                        : "text-gray-400"
+                                                }`}
+                                            />
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            data-testid="hide-file-upload-button"
+                                            onClick={() => {
+                                                setShowFileUpload(false);
+                                            }}
+                                            className="hover:bg-gray-100 dark:hover:bg-gray-700 flex size-11 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                        >
+                                            <XCircle className="w-5 h-5 text-gray-500" />
+                                        </button>
+                                    )}
+                                </div>
+                            )}
                             {hasSpeechRecognition && !viewingReadOnlyChat && (
                                 <button
                                     type="button"
@@ -1135,7 +1174,7 @@ const MessageInput = React.memo(
                                         }
                                         requestFocus();
                                     }}
-                                    className="ps-1 pe-0 pb-2.5 text-base flex items-end"
+                                    className="flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-emerald-600 dark:hover:bg-gray-700"
                                     title={
                                         isListening
                                             ? t("Stop recording")
@@ -1150,64 +1189,36 @@ const MessageInput = React.memo(
                                 </button>
                             )}
                             <button
+                                type="button"
+                                disabled={
+                                    (!isStreaming && !loading) ||
+                                    viewingReadOnlyChat ||
+                                    !onStopStreaming
+                                }
+                                onClick={onStopStreaming}
+                                className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2.5 text-sm font-medium text-red-700 enabled:hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-600 disabled:text-gray-400 dark:text-red-300 dark:enabled:hover:bg-red-950 dark:disabled:text-gray-500"
+                            >
+                                <span
+                                    aria-hidden="true"
+                                    className="size-2.5 rounded-sm bg-current"
+                                />
+                                {t("Stop")}
+                            </button>
+                            <button
                                 data-testid="chat-send-button"
-                                type={
-                                    isStreaming || loading ? "button" : "submit"
-                                }
-                                onClick={
-                                    isStreaming || loading
-                                        ? inputValue && onInjectMessage
-                                            ? () => {
-                                                  const wasMicOn = isListening;
-                                                  if (wasMicOn) stopMic();
-                                                  onInjectMessage(inputValue);
-                                                  setInputValue("");
-                                                  writeStoredDraft(
-                                                      activeChatId,
-                                                      "",
-                                                  );
-                                                  requestFocus();
-                                                  if (wasMicOn) {
-                                                      baseRef.current = "";
-                                                      startMic();
-                                                  }
-                                              }
-                                            : onStopStreaming
-                                        : undefined
-                                }
+                                aria-label={t("Send a message")}
+                                type="submit"
                                 disabled={
                                     viewingReadOnlyChat ||
-                                    (!isStreaming && !loading && sendBlocked) ||
-                                    (!isStreaming &&
-                                        !loading &&
-                                        (inputValue === "" || isUploadingMedia))
+                                    !inputValue ||
+                                    isUploadingMedia ||
+                                    sendBlocked ||
+                                    ((isStreaming || loading) &&
+                                        !onInjectMessage)
                                 }
-                                className={classNames(
-                                    "ms-2 px-2 pb-2.5 text-base text-emerald-600 hover:text-emerald-600 disabled:text-gray-400 dark:disabled:text-gray-400 active:text-gray-800 flex items-end disabled:cursor-not-allowed",
-                                )}
+                                className="ms-auto flex size-11 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white enabled:hover:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:bg-gray-100 disabled:text-gray-400 dark:bg-emerald-400 dark:text-gray-950 dark:enabled:hover:bg-emerald-300 dark:disabled:bg-gray-700 dark:disabled:text-gray-400"
                             >
-                                {isStreaming || loading ? (
-                                    inputValue && onInjectMessage ? (
-                                        <span className="rtl:scale-x-[-1]">
-                                            <Send className="w-5 h-5 text-emerald-600" />
-                                        </span>
-                                    ) : (
-                                        <StopCircle className="w-5 h-5 text-red-500" />
-                                    )
-                                ) : (
-                                    <span className="rtl:scale-x-[-1]">
-                                        <Send
-                                            className={`w-5 h-5 ${
-                                                inputValue === "" ||
-                                                isUploadingMedia ||
-                                                viewingReadOnlyChat ||
-                                                sendBlocked
-                                                    ? "text-gray-400"
-                                                    : "text-emerald-600"
-                                            }`}
-                                        />
-                                    </span>
-                                )}
+                                <Send className="size-5 rtl:scale-x-[-1]" />
                             </button>
                         </div>
                     </form>

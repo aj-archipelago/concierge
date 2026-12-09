@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import Applet from "../models/applet.js";
+import { getAgentAdmission } from "./agent-admission.js";
 
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -369,6 +370,19 @@ export async function withAppletSdkGuard({
     }
 
     const maxHoldMs = maxHoldMsFor(limits);
+    let sharedRelease = null;
+    if (api === "agent.chat") {
+        try {
+            sharedRelease = await getAgentAdmission().acquire(userId);
+        } catch (error) {
+            return jsonGuardError(
+                { error: error.message, code: error.code },
+                error.status || 503,
+                error.retryAfter || 5,
+            );
+        }
+    }
+    const execution = new AbortController();
     let released = false;
     let cancelHeldStream = null;
     let lease = null;
@@ -376,6 +390,8 @@ export async function withAppletSdkGuard({
     const release = () => {
         if (released) return;
         released = true;
+        execution.abort();
+        void sharedRelease?.();
         if (signal) {
             signal.removeEventListener("abort", release);
         }
@@ -396,7 +412,8 @@ export async function withAppletSdkGuard({
     }
 
     try {
-        const result = await run();
+        execution.signal.throwIfAborted();
+        const result = await run({ signal: execution.signal });
         if (isStreamingResponse(result)) {
             const held = holdReleaseUntilStreamCloses(result, release);
             cancelHeldStream = held.cancelReader;

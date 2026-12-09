@@ -216,3 +216,93 @@ it("renders one page for 10,000 assistants and sends searches and paging to the 
         ),
     );
 });
+
+it("expands team pages on demand, searches all groups, and scopes deliberate choices to this account", async () => {
+    const { useAssistantDirectory } = require("../../hooks/useColleagues");
+    const select = jest.fn();
+    useAssistantDirectory.mockImplementation(({ group, query, offset }) => {
+        const match = {
+            id: "editor",
+            name: "Editor",
+            description: "Reviews copy in Arabic",
+        };
+        if (group === "team")
+            return {
+                data: {
+                    colleagues: offset
+                        ? [match]
+                        : [
+                              {
+                                  id: "english",
+                                  name: "Editor",
+                                  description: "Reviews copy in English",
+                              },
+                          ],
+                    total: 21,
+                    nextOffset: offset ? null : 20,
+                },
+            };
+        if (query) return { data: { colleagues: [match], total: 1 } };
+        return {
+            data: { colleagues: [], total: 0, groups: { team: 21, public: 4 } },
+        };
+    });
+    const { rerender } = render(
+        <AssistantDirectory remote accountId="first" onSelect={select} />,
+    );
+    const toggle = screen.getByRole("button", {
+        name: "assistantDirectory.teamCreated",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+        useAssistantDirectory.mock.calls.some(
+            ([opts]) => opts.group === "team",
+        ),
+    ).toBe(false);
+    fireEvent.click(toggle);
+    expect(screen.getByText("Reviews copy in English")).toBeVisible();
+    fireEvent.click(
+        screen.getByRole("button", { name: "assistantDirectory.next" }),
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: /Editor Reviews copy in Arabic/ }),
+    );
+    expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "editor" }),
+    );
+    expect(
+        JSON.parse(localStorage.getItem("assistant-recent:first"))[0].id,
+    ).toBe("editor");
+    fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Arabic" },
+    });
+    await waitFor(() =>
+        expect(
+            screen.queryByRole("button", {
+                name: "assistantDirectory.teamCreated",
+            }),
+        ).toBeNull(),
+    );
+    await waitFor(() =>
+        expect(useAssistantDirectory.mock.lastCall[0]).toMatchObject({
+            query: "Arabic",
+        }),
+    );
+    expect(useAssistantDirectory.mock.lastCall[0].group).toBeUndefined();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    await waitFor(() =>
+        expect(useAssistantDirectory.mock.lastCall[0]).toMatchObject({
+            group: "featured",
+            recentIds: ["editor"],
+        }),
+    );
+    useAssistantDirectory.mockClear();
+    rerender(
+        <AssistantDirectory remote accountId="second" onSelect={select} />,
+    );
+    expect(
+        useAssistantDirectory.mock.calls.every(
+            ([opts]) => !opts.recentIds?.includes("editor"),
+        ),
+    ).toBe(true);
+});

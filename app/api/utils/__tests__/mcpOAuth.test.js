@@ -147,3 +147,11 @@ describe("mcpOAuth utilities", () => {
         ).toBe(false);
     });
 });
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));

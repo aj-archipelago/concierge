@@ -34,6 +34,12 @@ const chatSchema = new mongoose.Schema(
             type: Boolean,
             default: false,
         },
+        // Set only by the app discussion endpoint, never by chat updates.
+        discussionAppletId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Applet",
+            immutable: true,
+        },
         userId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",

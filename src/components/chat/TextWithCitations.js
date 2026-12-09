@@ -10,9 +10,10 @@ import {
     DialogDescription,
 } from "@/components/ui/dialog";
 import { Download } from "lucide-react";
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import CopyButton from "../CopyButton";
 import { useFilePreview, renderFilePreview } from "./useFilePreview";
+import { htmlFragmentToPlainText } from "../../utils/html.utils";
 
 function TextWithCitations({ index, citation }) {
     const [open, setOpen] = useState(false);
@@ -30,11 +31,10 @@ function TextWithCitations({ index, citation }) {
             fileType.isVideo ||
             fileType.isAudio);
 
-    var parser = new DOMParser();
-    var dom = parser.parseFromString(content, "text/html");
-    var strippedContent = content ? dom?.body?.textContent : "";
-
-    strippedContent = strippedContent.replace(/\[.*?\]/g, "");
+    const strippedContent = useMemo(
+        () => htmlFragmentToPlainText(content).replace(/\[.*?\]/g, ""),
+        [content],
+    );
 
     const wireRef = [wireid, source, slugline, path, date]
         .filter(Boolean)

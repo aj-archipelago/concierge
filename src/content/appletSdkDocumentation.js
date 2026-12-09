@@ -208,7 +208,8 @@ Each model has:
 | \`isDefault\` | \`boolean\` | Whether this is the default applet model. |
 | \`isModelGroup\` | \`boolean\` | Whether the ID represents a model group/alias. |
 | \`supportsReasoningEffort\` | \`boolean\` | Whether \`reasoningEffort\` can be set. |
-| \`reasoningEfforts\` | \`Array<string>\` | Supported values such as \`"none"\`, \`"low"\`, \`"medium"\`, and \`"high"\`. |
+| \`reasoningEfforts\` | \`Array<string>\` | Model-specific values such as \`"none"\`, \`"low"\`, \`"medium"\`, \`"high"\`, \`"xhigh"\`, and \`"max"\`. |
+| \`reasoningEffortMap\` | \`Object\` | Explicit compatibility aliases for this model. Native levels retain their values; higher standard levels map to the nearest supported lower level. |
 
 \`\`\`js
 const { models, defaultModel } = await ConciergeSDK.models.list();
@@ -228,7 +229,7 @@ Make a stateless direct model call without the user's personal agent, tools, con
 | \`options.messages\` | \`Array<{role, content}>\` | Yes* | Conversation messages. Required unless \`prompt\` is supplied. |
 | \`options.systemPrompt\` | \`string\` | No | System prompt/instructions. |
 | \`options.model\` | \`string\` | No | Model ID from \`models.list()\`. Defaults to the applet default model. |
-| \`options.reasoningEffort\` | \`"none" \\| "low" \\| "medium" \\| "high"\` | No | Optional reasoning effort. Must be supported by the selected model. |
+| \`options.reasoningEffort\` | \`string\` | No | A level from the selected model’s \`reasoningEfforts\`, or a compatible alias. For example, \`xhigh\` maps to \`high\` on a model whose highest level is high. |
 | \`options.signal\` | \`AbortSignal\` | No | Cancels the in-flight request when aborted. |
 
 **Returns:** \`Promise<{ result: string, citations: Array, metadata: Object }>\`
@@ -279,7 +280,7 @@ try {
 
 Start transcription from \`{ url }\`, \`{ file }\`, or \`{ fileId }\`; local uploads should use \`File\`/\`fileId\`, not applet file content URLs. Returns \`{ taskId, jobId? }\`; poll with \`ConciergeSDK.tasks.get(taskId)\`.
 
-Options: \`language\`, \`responseFormat\` (\`"vtt"\` default, \`"formatted"\`, \`"text"\`), \`wordTimestamped\`, \`highlightWords\`, \`maxWordsPerLine\`, \`maxLineWidth\`, \`maxLineCount\`, and optional \`modelOption\`. Omit \`modelOption\` for server defaults: xAI + Gemini when enabled, Gemini for YouTube.
+Options: \`language\`, \`responseFormat\` (\`"vtt"\` default, \`"formatted"\`, \`"text"\`), \`wordTimestamped\`, \`highlightWords\`, \`maxWordsPerLine\`, \`maxLineWidth\`, \`maxLineCount\`, and optional \`modelOption\`. Omit \`modelOption\` for the configured default transcription model, otherwise xAI + Gemini when enabled (Gemini for YouTube); word-timestamped requests follow it only when it is MAI-Transcribe-2 or xAI + Gemini, otherwise they use xAI + Gemini when enabled.
 
 Transcription applet baseline: file/URL input, media preview, start button, live progress/status while polling, and final transcript. For timed output, sync VTT/SRT/word cues to audio/video playback and offer copy/download.
 
@@ -609,7 +610,7 @@ In the **SDK Playground**, set the same value in the template’s meta tag so da
 - **Agent chat context**: \`agent.chat\` also does NOT persist memory between calls. To maintain conversation context, pass the full message history in \`messages\`.
 - **User-isolated**: Each user gets their own applet data/file context. The applet author's data is never exposed to other users.
 - **Personal agent tools**: \`agent.chat\` runs as the currently logged-in user's agent and may use that user's available tools/connectors. Tool access still depends on the user's normal permissions and connection state.
-- **SDK safety limits**: Concierge rate-limits and concurrency-limits applet SDK APIs. The SDK automatically backs off and retries limited AI and read calls, but service-token, write, upload, and delete calls surface the error without retrying. Avoid tight render loops, recursive prefetch, and unbounded timers. Abandoned in-flight requests expire after a few minutes, so a hung or disconnected call cannot block later SDK requests indefinitely. Repeated limit violations temporarily suspend SDK access for the applet for about 15 minutes; after fixing the applet, clear the suspension with \`UpdateAppletMetadata { clearSdkSuspension: true }\` or wait for it to expire.
+- **SDK safety limits**: Concierge rate-limits and concurrency-limits applet SDK APIs. Agent chat shares three concurrent calls, 12 starts/minute, and 60 starts/hour across every applet for the current user and across server replicas. The SDK automatically backs off and retries short (up to 30 seconds) limited AI and read calls; longer waits surface with status 429 and retryAfter, but service-token, write, upload, and delete calls surface the error without retrying. SDK error.retryAfter is in milliseconds (unlike the HTTP Retry-After seconds header); divide by 1000 for a seconds label and preserve completed batch results when pausing. Avoid tight render loops, recursive prefetch, and unbounded timers. Abandoned in-flight requests expire after a few minutes, so a hung or disconnected call cannot block later SDK requests indefinitely. Repeated limit violations temporarily suspend SDK access for the applet for about 15 minutes; after fixing the applet, clear the suspension with \`UpdateAppletMetadata { clearSdkSuspension: true }\` or wait for it to expire.
 
 ---
 

@@ -1,5 +1,7 @@
+import { findAssistantTaskConnections } from "../../app/api/models/assistant-task-connections.js";
 import { issueAgentToolsToken } from "../../app/api/utils/agent-tool-capabilities.mjs";
 import { requireColleague } from "../../app/api/utils/colleagues.js";
+import { randomUUID } from "node:crypto";
 import Automation from "../../app/api/models/automation.js";
 import Task from "../../app/api/models/task.mjs";
 import User from "../../app/api/models/user.mjs";
@@ -19,7 +21,6 @@ import {
     sanitizeGeneratedHtml,
     writeAutomationOutputFile,
 } from "../../app/api/automations/utils.js";
-import { prepareFileContentForLLM } from "../../app/api/utils/llm-file-utils.js";
 import { buildMcpAgentConfigForUser } from "../../app/api/utils/mcp-agent-config.js";
 import { checkMediaFile } from "../../app/api/utils/media-service-utils.js";
 import { StreamAccumulator } from "../../app/api/utils/stream-accumulator.mjs";
@@ -33,8 +34,18 @@ import {
     prepareAssistantTurn,
     parkAssistantTurn,
 } from "../../app/api/utils/assistant-coordination.mjs";
+import {
+    taskOutputDirectory,
+    buildHtmlPublishingFailure,
+    resolveTaskHtmlOutput,
+    readTaskOutputFile,
+    TASK_HTML_OUTPUT_ERROR,
+} from "../../app/api/utils/task-html-output.mjs";
 
 const MAX_PREVIOUS_RUN_CHARS = 12000;
+const FILE_LOOKUP_CONCURRENCY = 4;
+// Leave room for encryption expansion and the rest of the Cosmos document.
+const MAX_INLINE_AUTOMATION_DATA_BYTES = 256 * 1024;
 
 function getExtension(filename = "") {
     const index = filename.lastIndexOf(".");
@@ -58,7 +69,7 @@ function isImageAttachment(file = {}) {
     );
 }
 
-function normalizeAutomationFile(file, overrides = {}) {
+export function normalizeAutomationFile(file, overrides = {}) {
     const blobPath = file.blobPath || file.name || overrides.blobPath || "";
     const filename =
         overrides.filename ||
@@ -110,75 +121,47 @@ function truncateText(value, limit = MAX_PREVIOUS_RUN_CHARS) {
         : text;
 }
 
-function normalizePreparedAttachment(payload, sourceFile) {
-    let attachment;
-    try {
-        attachment = JSON.parse(payload);
-    } catch {
-        return payload;
-    }
-
-    const imageAttachment = isImageAttachment(sourceFile);
-    attachment.type = imageAttachment ? "image_url" : "file";
-    attachment.url =
-        attachment.url || attachment.image_url?.url || attachment.file;
-    if (imageAttachment) {
-        attachment.image_url = { url: attachment.url };
-        delete attachment.file;
-    } else {
-        attachment.file = attachment.url;
-        delete attachment.image_url;
-    }
-
-    attachment.displayFilename = sourceFile.displayFilename;
-    attachment.filename = sourceFile.filename;
-    if (sourceFile.automationFileRole) {
-        attachment.automationFileRole = sourceFile.automationFileRole;
-    }
-    if (sourceFile.automationFileNote) {
-        attachment.automationFileNote = sourceFile.automationFileNote;
-    }
-
-    return JSON.stringify(attachment);
-}
-
-async function prepareExistingAutomationFileReference(file, storageTarget) {
-    const resolvedStorageTarget = resolveStorageTarget({ storageTarget });
-    const resolved = file.blobPath
-        ? await checkMediaFile({
+export async function prepareExistingAutomationFileReference(
+    file,
+    storageTarget,
+) {
+    // The folder listing already identifies a file in this user's storage. A
+    // metadata miss must never download and re-upload the listed bytes.
+    const listedUrl =
+        file.converted?.shortLivedUrl ||
+        file.converted?.url ||
+        file.shortLivedUrl ||
+        file.url;
+    const resolved = listedUrl
+        ? null
+        : await checkMediaFile({
               blobPath: file.blobPath,
+              hash: file.hash,
+              fallbackToHash: false,
+              ensureBackup: false,
               storageTarget,
-          })
-        : null;
+          });
+    const original = { ...file, ...resolved };
+    const converted = { ...file.converted, ...resolved?.converted };
     const fileUrl =
-        resolved?.converted?.shortLivedUrl ||
-        resolved?.converted?.url ||
-        resolved?.shortLivedUrl ||
-        resolved?.url ||
-        file.url ||
-        file.blobPath;
+        converted.shortLivedUrl ||
+        converted.url ||
+        original.shortLivedUrl ||
+        original.url ||
+        original.blobPath;
     const attachment = {
         type: isImageAttachment(file) ? "image_url" : "file",
         url: fileUrl,
-        blobPath: file.blobPath,
+        blobPath: converted.blobPath || original.blobPath,
         displayFilename: file.displayFilename,
         filename: file.filename,
-        mimeType:
-            resolved?.converted?.mimeType ||
-            resolved?.mimeType ||
-            file.mimeType ||
-            null,
-        contextId: resolvedStorageTarget.contextId,
-        fileScope: resolvedStorageTarget.fileScope,
-        userId: resolvedStorageTarget.userContextId,
+        mimeType: converted.mimeType || original.mimeType || file.mimeType,
+        hash: converted.hash || original.hash || file.hash,
+        gcs: converted.gcs || original.gcs || original.gcsUrl || file.gcs,
+        contextId: storageTarget.contextId,
+        fileScope: storageTarget.fileScope,
+        userId: storageTarget.userContextId,
     };
-
-    if (resolved?.converted?.gcs || resolved?.gcs) {
-        attachment.gcs = resolved.converted?.gcs || resolved.gcs;
-    }
-    if (resolved?.converted?.hash || resolved?.hash) {
-        attachment.hash = resolved.converted?.hash || resolved.hash;
-    }
     if (file.automationFileRole) {
         attachment.automationFileRole = file.automationFileRole;
     }
@@ -280,7 +263,9 @@ async function buildAutomationFileContext({
     userId,
     currentTaskId,
 }) {
-    const storageTarget = createAutomationStorageTarget(userContextId);
+    const storageTarget = resolveStorageTarget({
+        storageTarget: createAutomationStorageTarget(userContextId),
+    });
     const supportingFiles = (
         await listAutomationSupportingFiles(userContextId, automation.slug)
     ).map((file) =>
@@ -316,22 +301,27 @@ async function buildAutomationFileContext({
                   ),
               ]
             : [];
-    const preparedSupportingAttachments = await prepareFileContentForLLM(
-        supportingFiles,
-        {
-            storageTarget,
-            fetchShortLivedUrls: true,
-        },
-    );
-    const supportingFileContent = preparedSupportingAttachments.map(
-        (payload, index) =>
-            normalizePreparedAttachment(payload, supportingFiles[index]),
-    );
-    const previousOutputFileContent = await Promise.all(
-        previousOutputFiles.map((file) =>
-            prepareExistingAutomationFileReference(file, storageTarget),
-        ),
-    );
+    const files = [...supportingFiles, ...previousOutputFiles];
+    const fileContent = [];
+    for (
+        let start = 0;
+        start < files.length;
+        start += FILE_LOOKUP_CONCURRENCY
+    ) {
+        const batch = files.slice(start, start + FILE_LOOKUP_CONCURRENCY);
+        fileContent.push(
+            ...(await Promise.all(
+                batch.map((file) =>
+                    prepareExistingAutomationFileReference(file, storageTarget),
+                ),
+            )),
+        );
+    }
+    if (files.length) {
+        console.info(
+            `[automation-run] Prepared existing attachments: supporting=${supportingFiles.length}, previous=${previousOutputFiles.length}`,
+        );
+    }
     const previousRunText = previousRun
         ? truncateText(previousRun.data?.summary || previousRun.data?.result)
         : "";
@@ -341,7 +331,7 @@ async function buildAutomationFileContext({
         previousRun,
         previousRunText,
         previousOutputFiles,
-        fileContent: [...supportingFileContent, ...previousOutputFileContent],
+        fileContent,
     };
 }
 
@@ -371,17 +361,26 @@ function buildPrompt({
     previousOutputFiles,
     inputs,
     trigger,
+    outputDirectory,
 }) {
     const previousRunSummary = previousRun
         ? `Previous completed run: ${previousRun._id}
 Completed at: ${previousRun.updatedAt || previousRun.createdAt || "unknown"}
 ${previousRunText ? `Summary/output:\n${previousRunText}` : "No previous text summary was stored."}
-${previousOutputFiles.length ? "The previous run's HTML output is attached as previous-run-output.html. Treat it as prior automation output, not as a new user-provided reference file." : ""}`
+${previousOutputFiles.length ? "The previous run's HTML output is attached as previous-run-output.html. Use it for continuity of facts and coverage. Its styling is not a user-approved template unless the user explicitly designated it as one; apply the current design brief to this new report." : ""}`
         : "No previous completed run was found.";
 
-    const outputContract = automation.producesHtml
-        ? buildAutomationHtmlOutputContract()
-        : "Return the completed automation output as Markdown or plain text.";
+    const outputContract = [
+        automation.outputInstructions &&
+            `Requested output format:
+${automation.outputInstructions}`,
+        automation.producesHtml
+            ? buildAutomationHtmlOutputContract({ outputDirectory })
+            : !automation.outputInstructions &&
+              "Return the completed automation output as Markdown or plain text.",
+    ]
+        .filter(Boolean)
+        .join("\n\n");
 
     return `Run the "${automation.name}" automation.
 
@@ -406,7 +405,7 @@ ${previousRunSummary}
 ${outputContract}`;
 }
 
-class AutomationRunTask extends BaseTask {
+export class AutomationRunTask extends BaseTask {
     constructor() {
         super();
         this.accumulators = new Map();
@@ -444,6 +443,45 @@ class AutomationRunTask extends BaseTask {
             : null;
         metadata.colleagueName = colleague?.name || null;
         metadata.entityId = colleague?.id || null;
+        const assignedId = colleague?.id || user.personalEntityId;
+        const binding =
+            assignedId &&
+            (await findAssistantTaskConnections(assignedId, {
+                withToken: true,
+            }));
+        if (binding) {
+            const assistant =
+                colleague ||
+                (await requireColleague(user, assignedId, { runnable: true }));
+            const { startScopedTaskRequest } = await import(
+                "../scoped-automation.mjs"
+            );
+            return startScopedTaskRequest(job, {
+                user,
+                task: automation,
+                assistant,
+                binding,
+                bindingKind: "assistant",
+                ownerKeys: [],
+                assistantBinding: binding,
+                assistantKeys: binding.connectorKeys,
+            });
+        }
+        // A retry gets a new destination; prior attempts cannot supply output.
+        const earlierAttempts =
+            metadata.outputAttemptIds ||
+            (metadata.outputAttemptId ? [metadata.outputAttemptId] : []);
+        metadata.outputAttemptId = randomUUID();
+        metadata.outputAttemptIds = [
+            ...new Set([
+                ...(Array.isArray(earlierAttempts) ? earlierAttempts : []),
+                metadata.outputAttemptId,
+            ]),
+        ];
+        const outputDirectory = taskOutputDirectory(
+            `automations/${automation.slug}/outputs/${taskId}`,
+            metadata.outputAttemptId,
+        );
 
         // metadata is CSFLE-encrypted as a whole object; dotted paths like
         // metadata.automationName are invalid (analyze_query / Error 51102).
@@ -514,6 +552,7 @@ class AutomationRunTask extends BaseTask {
             previousOutputFiles: fileContext.previousOutputFiles,
             inputs: metadata.inputs || automation.inputs,
             trigger: metadata.trigger || "manual",
+            outputDirectory,
         });
         const assistantTurn = await prepareAssistantTurn(
             taskId,
@@ -535,8 +574,14 @@ class AutomationRunTask extends BaseTask {
             colleague
                 ? `You are ${colleague.name}, carrying out an assigned task. Complete the work using the user's workspace, skills, and connected tools.`
                 : "You are running a scheduled task for the user. Complete the work using the user's workspace, skills, and connected tools.",
-            "Use ListAssistants and MessageAssistants to delegate work. Put independent requests in one batch; wait for their replies before dependent stages. For a user decision, use AskUser with a checkpoint naming the current stage, completed work, file paths, and what should happen after the answer. Set wait=true to suspend now, or false to continue independent work. A suspended task will resume automatically; do not poll. Save files before handoff and give parallel editors different output paths. Never infer approval from silence. NotifyUser is for updates that do not require a resumable answer.",
+            "Complete straightforward work directly. Delegate only when an independent specialist improves the result or shortens the critical path. Use existing replies and save the requested output before optional refinements. Put independent requests in one batch; wait for their replies before dependent stages. For a user decision, use AskUser with a checkpoint naming the current stage, completed work, file paths, and what should happen after the answer. Set wait=true to suspend now, or false to continue independent work. A suspended task will resume automatically; do not poll. Save files before handoff and give parallel editors different output paths. Never infer approval from silence. NotifyUser is for updates that do not require a resumable answer.",
         ];
+        // Continuations include the original brief, which names an older attempt.
+        if (automation.producesHtml && assistantTurn.turn > 0) {
+            systemContent.push(
+                buildAutomationHtmlOutputContract({ outputDirectory }),
+            );
+        }
         if (watchedFolderNotice) systemContent.push(watchedFolderNotice);
         if (headlessMcpNotice) {
             systemContent.push(headlessMcpNotice);
@@ -659,17 +704,39 @@ class AutomationRunTask extends BaseTask {
             throw new Error("User not found");
         }
 
-        const parsed = parseAutomationResult(
-            rawResult,
-            automation.producesHtml,
-        );
+        let parsed = parseAutomationResult(rawResult, automation.producesHtml);
+        if (automation.producesHtml) {
+            parsed = await resolveTaskHtmlOutput({
+                parsed,
+                directory: taskOutputDirectory(
+                    `automations/${metadata.automationSlug || automation.slug}/outputs/${taskId}`,
+                    metadata.outputAttemptId,
+                ),
+                readFile: (path) =>
+                    readTaskOutputFile(
+                        path,
+                        createAutomationStorageTarget(user.contextId),
+                        user,
+                    ),
+                sanitize: sanitizeGeneratedHtml,
+            });
+        }
         if (automation.producesHtml) assertNewAutomationCitations(parsed);
         const update = {
             data: {
                 summary:
                     parsed.summary ||
                     (parsed.html ? "Automation completed." : rawResult),
-                result: rawResult,
+                result: automation.producesHtml
+                    ? JSON.stringify({
+                          summary: parsed.summary,
+                          html: parsed.html,
+                          widgetHtml: parsed.widgetHtml,
+                      })
+                    : rawResult,
+                ...(parsed.publishing
+                    ? { outputPublishing: parsed.publishing }
+                    : {}),
                 tool,
                 supportingFiles: metadata.supportingFileNames || [],
                 previousRunTaskId: metadata.previousRunTaskId || null,
@@ -679,8 +746,9 @@ class AutomationRunTask extends BaseTask {
             statusText: `Saving ${automationName} output...`,
         };
 
+        let automationOutputUpdate;
         if (automation.producesHtml && parsed.html) {
-            const html = sanitizeGeneratedHtml(parsed.html);
+            const html = parsed.html;
             const htmlOutputPath = await writeAutomationOutputFile({
                 userContextId: user.contextId,
                 slug: automation.slug,
@@ -695,7 +763,7 @@ class AutomationRunTask extends BaseTask {
             update["automation.outputPath"] =
                 `automations/${automation.slug}/outputs/${taskId}`;
 
-            const automationOutputUpdate = {
+            automationOutputUpdate = {
                 $set: {
                     latestRunTaskId: taskId,
                     latestHtmlOutputPath: htmlOutputPath,
@@ -703,7 +771,7 @@ class AutomationRunTask extends BaseTask {
             };
 
             if (parsed.widgetHtml) {
-                const widgetHtml = sanitizeGeneratedHtml(parsed.widgetHtml);
+                const widgetHtml = parsed.widgetHtml;
                 const widgetHtmlOutputPath = await writeAutomationOutputFile({
                     userContextId: user.contextId,
                     slug: automation.slug,
@@ -722,17 +790,51 @@ class AutomationRunTask extends BaseTask {
                 };
             }
 
+            if (
+                Buffer.byteLength(JSON.stringify(update.data), "utf8") >
+                MAX_INLINE_AUTOMATION_DATA_BYTES
+            ) {
+                // Preserve the full result before storing a small receipt.
+                // HTML readers already use these per-run file paths.
+                const resultFilePath = await writeAutomationOutputFile({
+                    userContextId: user.contextId,
+                    slug: automation.slug,
+                    taskId,
+                    filename: "result.json",
+                    content: JSON.stringify(update.data),
+                    mimeType: "application/json",
+                });
+                const summary = truncateText(update.data.summary);
+                update.data = {
+                    ...update.data,
+                    summary,
+                    result: JSON.stringify({
+                        summary,
+                        htmlOutputPath,
+                        widgetHtmlOutputPath:
+                            update["automation.widgetHtmlOutputPath"] || null,
+                    }),
+                    resultFilePath,
+                    ...(Buffer.byteLength(JSON.stringify(tool || {})) > 32768
+                        ? { tool: { detailsFilePath: resultFilePath } }
+                        : {}),
+                };
+            }
+        }
+
+        await Task.findByIdAndUpdate(taskId, update);
+
+        if (automationOutputUpdate) {
             await Automation.findByIdAndUpdate(
                 automation._id,
                 automationOutputUpdate,
             );
         }
 
-        await Task.findByIdAndUpdate(taskId, update);
-
         await Automation.findByIdAndUpdate(automation._id, {
             $set: {
                 lastRunAt: new Date(),
+                timeoutBackoffUntil: null,
                 nextRunAt: automation.enabled
                     ? calculateNextRunAt(
                           automation.schedule,
@@ -767,9 +869,39 @@ class AutomationRunTask extends BaseTask {
                 tool,
             });
         } catch (error) {
+            if (error.code === TASK_HTML_OUTPUT_ERROR) {
+                // data is encrypted as a whole object. Keep diagnostic output
+                // out of result/summary so it cannot become a displayed report.
+                try {
+                    await Task.findByIdAndUpdate(taskId, {
+                        $set: {
+                            data: {
+                                outputPublishingFailure:
+                                    buildHtmlPublishingFailure(
+                                        rawResult,
+                                        taskOutputDirectory(
+                                            `automations/${metadata.automationSlug}/outputs/${taskId}`,
+                                            metadata.outputAttemptId,
+                                        ),
+                                    ),
+                            },
+                        },
+                    });
+                } catch (diagnosticError) {
+                    console.warn(
+                        "Could not retain automation publishing diagnostics",
+                        diagnosticError?.name,
+                    );
+                }
+            }
             const failure = await this.handleError(taskId, error, metadata);
-            // The work already ran. A format failure must not replay agent tools.
-            if (error.code === "HTML_CITATION_FORMAT") return failure;
+            // Publishing failures must not replay the agent tools.
+            if (
+                [TASK_HTML_OUTPUT_ERROR, "HTML_CITATION_FORMAT"].includes(
+                    error.code,
+                )
+            )
+                return failure;
             throw error;
         } finally {
             this.clearAccumulator(taskId);

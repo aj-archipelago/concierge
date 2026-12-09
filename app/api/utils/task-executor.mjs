@@ -1,10 +1,15 @@
 import {
+    BACKGROUND_RUNTIME_ERROR,
     BACKGROUND_RUNTIME_MS,
     isBoundedBackgroundTask,
 } from "./background-policy.mjs";
 import User from "../models/user.mjs";
 import { grantsEnabled, withStoragePrincipal } from "./storage-grants.mjs";
-import { getClient, SUBSCRIPTIONS } from "../../../jobs/graphql.mjs";
+import {
+    getClient,
+    RECOVER_MEDIA_PREDICTION,
+    SUBSCRIPTIONS,
+} from "../../../jobs/graphql.mjs";
 import { Logger } from "../../../jobs/logger.js";
 import { loadTaskDefinition } from "../../../src/utils/task-loader.mjs";
 import Task from "../models/task.mjs";
@@ -99,13 +104,48 @@ function getTranscriptionErrorContext(jobData) {
 }
 
 export async function executeTask(jobData, job) {
-    if (!grantsEnabled()) return executeAuthorizedTask(jobData, job);
-    const task = await Task.findById(jobData.taskId).select("owner").lean();
-    const user = task?.owner ? await User.findById(task.owner) : null;
-    if (!user?.contextId) throw new Error("Task owner is unavailable");
-    return withStoragePrincipal(user, () =>
-        executeAuthorizedTask(jobData, job),
-    );
+    try {
+        if (!grantsEnabled()) return await executeAuthorizedTask(jobData, job);
+        const task = await Task.findById(jobData.taskId).select("owner").lean();
+        const user = task?.owner ? await User.findById(task.owner) : null;
+        if (!user?.contextId) throw new Error("Task owner is unavailable");
+        return await withStoragePrincipal(user, () =>
+            executeAuthorizedTask(jobData, job),
+        );
+    } catch (error) {
+        // Client initialization can fail before a progress tracker exists.
+        // Preserve terminal results and a newer queue attempt's ownership.
+        const queueJobId = job?.id?.toString?.();
+        try {
+            const task = await Task.findOneAndUpdate(
+                {
+                    _id: jobData.taskId,
+                    status: activeTaskStatusFilter,
+                    ...(queueJobId && {
+                        $or: [{ jobId: queueJobId }, { jobId: null }],
+                    }),
+                },
+                {
+                    $set: {
+                        status: "failed",
+                        statusText: getTaskStatusText(
+                            error,
+                            getTranscriptionErrorContext(jobData),
+                        ),
+                        lastHeartbeat: new Date(),
+                    },
+                },
+                { new: true },
+            );
+            if (task) await copyTaskToChatMessage(task);
+        } catch (persistError) {
+            console.error(
+                "Could not record task failure:",
+                redactSensitiveText(persistError.message),
+            );
+        }
+        throw error;
+    }
 }
 
 async function executeAuthorizedTask(jobData, job) {
@@ -116,74 +156,82 @@ async function executeAuthorizedTask(jobData, job) {
     const bounded = isBoundedBackgroundTask(type) || type === "assistant-run";
     const client = await getClient(undefined, { keepAlive: 30_000 });
 
-    // Check if cancelled
-    const request = await Task.findOne({ _id: taskId });
-    if (!request || terminalTaskStatuses.has(request.status)) {
-        // Call handler's cancelRequest method if it exists
-        const handler = await loadTaskDefinition(type);
-        if (
-            request?.status === "cancelled" &&
-            handler.cancelRequest &&
-            typeof handler.cancelRequest === "function"
-        ) {
-            try {
-                await handler.cancelRequest(taskId, client);
-            } catch (error) {
-                console.error("Error in handler.cancelRequest:", error);
-                // Don't throw - cancellation check should succeed
-            }
-        }
-        client.stop?.();
-        return;
-    }
-
-    if (jobData.assistantTurn != null) {
-        const claimed = await Task.findOneAndUpdate(
-            {
-                _id: taskId,
-                status: "pending",
-                assistantTurn: jobData.assistantTurn,
-            },
-            { $set: { status: "in_progress" } },
-        );
-        if (!claimed) {
-            client.stop?.();
-            return;
-        }
-    }
-
-    // Create a job-like object for consistency
-    const taskInfo = {
-        id: queueJobId || taskId,
-        data: jobData,
-        client,
-        opts: job?.opts || {},
-        ...(bounded
-            ? {
-                  controller: new AbortController(),
-                  deadline:
-                      job?.backgroundDeadline ||
-                      Date.now() + BACKGROUND_RUNTIME_MS,
-              }
-            : {}),
-    };
-
-    taskInfo.signal = taskInfo.controller?.signal;
-
-    // Initialize progress tracker
-    const progressTracker = new CortexRequestTracker(taskInfo, client, logger);
-
+    let progressTracker;
     let handler;
     try {
+        // Check if cancelled
+        const request = await Task.findOne({ _id: taskId });
+        if (!request || terminalTaskStatuses.has(request.status)) {
+            const handler =
+                request?.status === "cancelled"
+                    ? await loadTaskDefinition(type)
+                    : null;
+            if (typeof handler?.cancelRequest === "function") {
+                try {
+                    await handler.cancelRequest(taskId, client);
+                } catch (error) {
+                    console.error("Error in handler.cancelRequest:", error);
+                    // Don't throw - cancellation check should succeed
+                }
+            }
+            return;
+        }
+
+        if (jobData.assistantTurn != null) {
+            const claimed = await Task.findOneAndUpdate(
+                {
+                    _id: taskId,
+                    status: "pending",
+                    assistantTurn: jobData.assistantTurn,
+                },
+                { $set: { status: "in_progress" } },
+            );
+            if (!claimed) {
+                return;
+            }
+        }
+
+        // Create a job-like object for consistency
+        const taskInfo = {
+            id: queueJobId || taskId,
+            data: jobData,
+            client,
+            opts: job?.opts || {},
+            ...(bounded
+                ? {
+                      controller: new AbortController(),
+                      deadline:
+                          job?.backgroundDeadline ||
+                          Date.now() + BACKGROUND_RUNTIME_MS,
+                  }
+                : {}),
+        };
+        taskInfo.signal = taskInfo.controller?.signal;
+
+        // Initialize progress tracker
+        progressTracker = new CortexRequestTracker(taskInfo, client, logger);
+
+        const resumeMedia =
+            progressTracker.canRecoverMedia &&
+            request.status === "in_progress" &&
+            request.cortexRequestId;
+        if (resumeMedia)
+            progressTracker.lastPersistedProgress = request.progress || 0;
         const initialized = await progressTracker.updateRequestStatus(
             "in_progress",
             null,
             null,
-            0.05,
+            Math.max(0.05, progressTracker.lastPersistedProgress),
         );
         if (!initialized) return;
         handler = await loadTaskDefinition(type);
         if (bounded) progressTracker.startBoundedLifecycle();
+        // BullMQ may redeliver this job after a worker exits. Reattach to its paid
+        // prediction using the same request ID instead of submitting it again.
+        if (resumeMedia) {
+            jobData.metadata.taskId = taskId;
+            return await progressTracker.run(request.cortexRequestId);
+        }
         const started = handler.startRequest(taskInfo);
         const cortexRequestId = bounded
             ? await Promise.race([started, progressTracker.promise])
@@ -199,6 +247,15 @@ async function executeAuthorizedTask(jobData, job) {
                 { cortexRequestId },
             );
 
+            if (bounded)
+                logger.log(
+                    JSON.stringify({
+                        event: "background_request_started",
+                        taskId,
+                        cortexRequestId,
+                        queueJobId,
+                    }),
+                );
             return await progressTracker.run(cortexRequestId);
         } else {
             await progressTracker.updateRequestStatus(
@@ -215,42 +272,64 @@ async function executeAuthorizedTask(jobData, job) {
         );
 
         // Call the handler's handleError method if it exists
-        if (
-            handler?.handleError &&
-            typeof handler.handleError === "function" &&
-            (await progressTracker.isTaskActive())
-        ) {
-            try {
+        try {
+            if (
+                progressTracker &&
+                typeof handler?.handleError === "function" &&
+                (await progressTracker.isTaskActive())
+            ) {
                 await handler.handleError(
                     taskId,
                     error,
                     jobData.metadata,
                     client,
                 );
-            } catch (handleErrorException) {
-                console.error(
-                    `Error in handler.handleError: ${redactSensitiveText(
-                        handleErrorException.stack,
-                    )}`,
-                );
             }
+        } catch (handleErrorException) {
+            console.error(
+                `Error in handler.handleError: ${redactSensitiveText(
+                    handleErrorException.stack,
+                )}`,
+            );
         }
 
         const normalizedStatusText = getNormalizedTaskStatusText(
             error,
             getTranscriptionErrorContext(jobData),
         );
-        await progressTracker.updateRequestStatus(
-            "failed",
-            normalizedStatusText ||
-                redactSensitiveText(
-                    `Failed to execute ${type} task: ${error.message} ${error.stack}`,
-                ),
-        );
+        try {
+            await progressTracker?.updateRequestStatus(
+                "failed",
+                normalizedStatusText ||
+                    redactSensitiveText(
+                        `Failed to execute ${type} task: ${error.message} ${error.stack}`,
+                    ),
+            );
+        } catch (statusError) {
+            console.error(
+                "Could not record task execution failure:",
+                redactSensitiveText(statusError.message),
+            );
+        }
         throw error;
     } finally {
-        progressTracker.cleanup();
-        client.stop?.();
+        try {
+            progressTracker?.cleanup();
+        } catch (cleanupError) {
+            console.error(
+                "Could not clean up task tracker:",
+                redactSensitiveText(cleanupError.message),
+            );
+        } finally {
+            try {
+                client.stop?.();
+            } catch (cleanupError) {
+                console.error(
+                    "Could not stop task client:",
+                    redactSensitiveText(cleanupError.message),
+                );
+            }
+        }
     }
 }
 
@@ -298,6 +377,18 @@ export class CortexRequestTracker {
         this.setupHeartbeat();
     }
 
+    get canRecoverMedia() {
+        const { type, metadata } = this.job.data;
+        // The media handler defaults both image and video jobs to Replicate.
+        return (
+            type === "media-generation" &&
+            !!metadata &&
+            (!metadata.model ||
+                (typeof metadata.model === "string" &&
+                    metadata.model.startsWith("replicate-")))
+        );
+    }
+
     get errorContext() {
         return getTranscriptionErrorContext(this.job?.data);
     }
@@ -305,10 +396,7 @@ export class CortexRequestTracker {
     startBoundedLifecycle() {
         this.setupCancellationCheck();
         this.deadlineTimer = setTimeout(
-            () =>
-                this.handleTimeout(
-                    "Background run exceeded its total runtime limit",
-                ),
+            () => this.handleTimeout(BACKGROUND_RUNTIME_ERROR),
             Math.max(1, this.job.deadline - Date.now()),
         );
         this.resetIdleTimeout();
@@ -326,6 +414,14 @@ export class CortexRequestTracker {
         try {
             if (!this.job.deadline) this.setupCancellationCheck();
             if (cortexRequestId) {
+                if (this.canRecoverMedia) {
+                    this.lastMediaProgressAt = Date.now();
+                    this.intervals.add(
+                        setInterval(() => {
+                            void this.reconcileMediaPrediction(cortexRequestId);
+                        }, 30_000),
+                    );
+                }
                 this.setupSubscription(cortexRequestId);
             }
             this.resetIdleTimeout();
@@ -344,6 +440,73 @@ export class CortexRequestTracker {
             );
             this.cleanup();
             throw error;
+        }
+    }
+
+    async reconcileMediaPrediction(cortexRequestId) {
+        if (
+            this.settled ||
+            this.isClosed ||
+            this.mediaLookupPending ||
+            Date.now() - this.lastMediaProgressAt < 60_000
+        )
+            return;
+        this.mediaLookupPending = true;
+        try {
+            if (this.mediaSubscriptionEnded) {
+                this.mediaSubscriptionEnded = false;
+                await this.resubscribe(cortexRequestId);
+            }
+            const result = await this.client.query({
+                query: RECOVER_MEDIA_PREDICTION,
+                variables: { originalRequestId: cortexRequestId },
+                fetchPolicy: "no-cache",
+                context: {
+                    fetchOptions: { signal: AbortSignal.timeout(15_000) },
+                },
+            });
+            const receipt = JSON.parse(
+                result.data?.media_recover_prediction?.result || "null",
+            );
+            if (!receipt || this.settled || this.isClosed) return;
+            if (
+                receipt.status === "processing" ||
+                receipt.status === "starting"
+            ) {
+                this.resetIdleTimeout();
+                return;
+            }
+            const errors = {
+                failed: "The media provider reported that the prediction failed.",
+                canceled: "The media provider cancelled the prediction.",
+                expired:
+                    "The media provider no longer has the prediction output.",
+            };
+            const error = errors[receipt.status];
+            if (!error && !(receipt.status === "succeeded" && receipt.output))
+                return;
+            // Queue recovery behind any live callback. Only one terminal event
+            // should upload files, update the Media item, and deliver to chat.
+            const event = {
+                data: {
+                    requestProgress: {
+                        progress: 1,
+                        data: error
+                            ? null
+                            : JSON.stringify({ output: receipt.output }),
+                        error,
+                    },
+                },
+            };
+            this.progressUpdateChain = this.progressUpdateChain.then(() =>
+                this.handleSubscriptionProgress(event),
+            );
+            await this.trackProgressUpdate(this.progressUpdateChain);
+        } catch {
+            // The ordinary subscription and the overall task deadline remain active.
+            this.logger?.log?.("Media prediction status check unavailable");
+        } finally {
+            this.mediaLookupPending = false;
         }
     }
 
@@ -735,7 +898,13 @@ export class CortexRequestTracker {
             return { shouldResolve: true, dataObject };
         }
 
-        if (dataObject) {
+        // HTML automations may publish files without a final text response.
+        if (
+            dataObject ||
+            ["automation-run", "published-task-run"].includes(
+                this.job.data.type,
+            )
+        ) {
             dataObject = await this.processCompletedData(
                 dataObject,
                 infoObject,
@@ -911,7 +1080,7 @@ export class CortexRequestTracker {
             data = { data: data };
         }
 
-        const update = {
+        let update = {
             status,
             ...(statusText && { statusText }),
             ...(data && { data }),
@@ -922,7 +1091,7 @@ export class CortexRequestTracker {
         if (!terminalTaskStatuses.has(status)) {
             await this.writeLiveHeartbeat({ status, progress, statusText });
         }
-        return await this.retryDbOperation(() =>
+        const writeStatus = () =>
             Task.findOneAndUpdate(
                 {
                     _id: this.job.data.taskId,
@@ -932,8 +1101,37 @@ export class CortexRequestTracker {
                 {
                     new: true,
                 },
-            ),
-        );
+            );
+        return this.retryDbOperation(async () => {
+            try {
+                return await writeStatus();
+            } catch (error) {
+                // The assistant may already have delivered its result to chat.
+                // Retry only the rejected write, keeping the answer and handback.
+                if (
+                    this.job.data.type !== "assistant-run" ||
+                    status !== "completed" ||
+                    !update.data?.tool ||
+                    !(
+                        error.code === 10334 ||
+                        /RequestEntityTooLarge/i.test(error.message)
+                    )
+                )
+                    throw error;
+                const { citations, ...flags } = JSON.parse(update.data.tool);
+                if (!citations?.length) throw error;
+                // Prefer to keep numbered source references when previews are
+                // what exceeded the limit. A subsequent 413 can drop the list.
+                if (citations.some((citation) => "content" in citation)) {
+                    flags.citations = citations.map(
+                        ({ content, ...reference }) => reference,
+                    );
+                }
+                const tool = JSON.stringify(flags);
+                update = { ...update, data: { ...update.data, tool } };
+                return writeStatus();
+            }
+        });
     }
 
     cleanup() {
@@ -993,7 +1191,12 @@ export class CortexRequestTracker {
                     void progressUpdate;
                 },
                 error: async (error) => {
-                    if (this.settled) return;
+                    if (this.settled || this.isClosed) return;
+                    if (this.canRecoverMedia) {
+                        this.mediaSubscriptionEnded = true;
+                        this.lastMediaProgressAt = 0;
+                        return;
+                    }
                     this.settled = true;
                     console.error(
                         `Subscription error for ${cortexRequestId}:`,
@@ -1018,7 +1221,12 @@ export class CortexRequestTracker {
                 },
                 complete: async () => {
                     await this.waitForPendingProgressUpdates();
-                    if (this.settled) return;
+                    if (this.settled || this.isClosed) return;
+                    if (this.canRecoverMedia) {
+                        this.mediaSubscriptionEnded = true;
+                        this.lastMediaProgressAt = 0;
+                        return;
+                    }
                     this.settled = true;
                     this.cleanup();
                     if (
@@ -1055,6 +1263,7 @@ export class CortexRequestTracker {
 
         try {
             this.progressUpdateReceived = true;
+            if (this.canRecoverMedia) this.lastMediaProgressAt = Date.now();
             this.resetIdleTimeout();
 
             const { data } = x;

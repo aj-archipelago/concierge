@@ -1,3 +1,8 @@
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
+import {
+    saveAtlassianApiGrant,
+    installLegacyAtlassianMcp,
+} from "../../../utils/atlassian-api-grant.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import { fetchAtlassianCloudIdFromAccessToken } from "../../../utils/atlassianCloudId";
@@ -27,8 +32,10 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        const providerConfig = await requireConnectorEnabled("atlassian");
 
-        const { code, redirectUri, isMcp21 } = await request.json();
+        const { code, redirectUri, isMcp21, isLegacyMcp } =
+            await request.json();
         if (!code || !redirectUri) {
             return NextResponse.json(
                 { error: "Missing code or redirectUri" },
@@ -86,8 +93,8 @@ export async function POST(request) {
             );
         } else {
             // Legacy 3LO flow
-            const clientId = process.env.NEXT_PUBLIC_ATLASSIAN_CLIENT_ID;
-            const clientSecret = process.env.JIRA_CLIENT_SECRET;
+            const clientId = providerConfig.values.clientId;
+            const clientSecret = providerConfig.values.clientSecret;
 
             if (!clientId || !clientSecret) {
                 return NextResponse.json(
@@ -137,11 +144,9 @@ export async function POST(request) {
         }
 
         const pending = user.mcpOAuthPending;
-        const cloudId = await fetchAtlassianCloudIdFromAccessToken(accessToken);
-        console.log(
-            `[MCP:exchange] cloudId resolution: ${cloudId ? "found" : "missing"} | flow=${isMcp21 ? "mcp21" : "3lo"}`,
-        );
-
+        const cloudId = isMcp21
+            ? null
+            : await fetchAtlassianCloudIdFromAccessToken(accessToken);
         const serverPayload = {
             type: "streamable-http",
             url: MCP_ATLASSIAN_URL,
@@ -155,31 +160,23 @@ export async function POST(request) {
             ...(cloudId ? { cloudId } : {}),
         };
 
-        const mcpServers = { ...(user.mcpServers || {}) };
-        // Same connection is used for MCP tools and applet service-token
-        // (/api/applet/service-token reads atlassian_api). MCP OAuth 2.1
-        // previously wrote only "atlassian", so the applet never saw the token.
-        mcpServers.atlassian = serverPayload;
-        mcpServers.atlassian_api = serverPayload;
-
-        user.mcpServers = mcpServers;
-        // Clean up pending OAuth data
         if (isMcp21) {
+            user.mcpServers = { ...user.mcpServers, atlassian: serverPayload };
             user.mcpOAuthPending = undefined;
             user.markModified("mcpOAuthPending");
+            await user.save();
+        } else {
+            await saveAtlassianApiGrant(user, serverPayload);
+            if (isLegacyMcp === true)
+                await installLegacyAtlassianMcp(user, serverPayload);
         }
-        await user.save();
-
-        console.log(
-            `Atlassian MCP config saved (flow=${isMcp21 ? "mcp21" : "3lo"})`,
-        );
 
         return NextResponse.json({ success: true, accessToken, refreshToken });
     } catch (err) {
         console.error("Atlassian OAuth exchange error:", err);
         return NextResponse.json(
             { error: err.message || "Exchange failed" },
-            { status: 500 },
+            { status: err.status || 500 },
         );
     }
 }

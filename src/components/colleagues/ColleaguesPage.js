@@ -1,25 +1,12 @@
 "use client";
 import PageHeader from "../../layout/PageHeader";
-import { HeaderAction, HeaderTabs } from "../../layout/HeaderControls";
+import { HeaderAction } from "../../layout/HeaderControls";
 import usePageDialogNavigation from "../../hooks/usePageDialogNavigation";
 import { useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslation } from "react-i18next";
 import axios from "axios";
-import {
-    Plus,
-    Clock3,
-    ListChecks,
-    ArrowLeft,
-    MessageSquare,
-    Pause,
-    Play,
-    Archive,
-    Pencil,
-    ArrowUpRight,
-    Loader2,
-    Users,
-} from "lucide-react";
+import { Plus, ArrowLeft, Archive, Loader2, HelpCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -33,10 +20,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AuthContext } from "../../App";
 import { useCurrentEntityTarget } from "../../contexts/CurrentEntityContext";
-import EntityOptions from "./EntityOptions";
+import AssistantProfile from "./AssistantProfile";
 import AssistantDirectory from "./AssistantDirectory";
-import AssistantResources from "./AssistantResources";
-import { MemoryEditorContent } from "../MemoryEditor";
 import { LanguageContext } from "../../contexts/LanguageProvider";
 import {
     useColleagues,
@@ -48,14 +33,20 @@ import { isAutomationUnread } from "../../utils/automationsUnread";
 import { automationBelongsToColleague } from "../../utils/automationColleagues";
 import ColleagueAutomations from "./ColleagueAutomations";
 import CreateAutomationDialog from "../automations/CreateAutomationDialog";
-import ColleagueAvatar, {
-    AVATARS,
-    getEntityWispVariant,
-} from "./ColleagueAvatar";
+import ColleagueAvatar, { AVATARS } from "./ColleagueAvatar";
+import AssistantsWelcome from "./AssistantsWelcome";
+import { useTour } from "../../contexts/TourContext";
+import {
+    ASSISTANTS_TOUR_ID,
+    getAssistantsTourSteps,
+} from "../../tours/assistantsTour";
 
 const EMPTY = { name: "", description: "", instructions: "", avatar: "orbit" };
 export default function ColleaguesPage() {
     const { t } = useTranslation();
+    const { startTour } = useTour();
+    const startAssistantsTour = () =>
+        startTour({ id: ASSISTANTS_TOUR_ID, steps: getAssistantsTourSteps(t) });
     const { user } = useContext(AuthContext);
     const [detailTab, setDetailTab] = useState("tasks");
     const { direction } = useContext(LanguageContext);
@@ -71,7 +62,9 @@ export default function ColleaguesPage() {
             ? "tasks"
             : search.get("entity") || search.get("tab")
               ? "team"
-              : null;
+              : pathname === "/assistants"
+                ? "team"
+                : "tasks";
     const dialogs = usePageDialogNavigation();
     const navigate = (changes) => {
         if (dialogs.view) dialogs.close({ traverse: false });
@@ -81,7 +74,10 @@ export default function ColleaguesPage() {
         Object.entries(changes).forEach(([key, value]) =>
             value ? params.set(key, value) : params.delete(key),
         );
-        router.push(`${pathname}?${params}`, { scroll: false });
+        router.push(
+            `${changes.view === "team" ? "/assistants" : changes.view === "tasks" || changes.view === "recent" ? "/tasks" : pathname}?${params}`,
+            { scroll: false },
+        );
     };
     const {
         data: colleagues = [],
@@ -97,9 +93,6 @@ export default function ColleaguesPage() {
         lastViewedAt,
         readReceipts,
         markRead,
-        unreadCount,
-        hasUnreadUpdates,
-        isLoading: updatesLoading,
     } = useColleagueUpdates();
     const { data: taskAssistants = [] } = useColleagues({
         ids: [
@@ -122,17 +115,7 @@ export default function ColleaguesPage() {
             ]),
         ).values(),
     ];
-    const view =
-        explicitView ||
-        (hasUnreadUpdates ? "recent" : updatesLoading ? null : "team");
-    useEffect(() => {
-        if (explicitView || !view) return;
-        // Pin the landing view so reading an update or a background refresh
-        // doesn't change tabs underneath the user.
-        const params = new URLSearchParams(search.toString());
-        params.set("view", view);
-        router.replace(`${pathname}?${params}`, { scroll: false });
-    }, [explicitView, view, search, pathname, router]);
+    const view = explicitView || "tasks";
     const save = useSaveColleague();
     const [selectedId, setSelectedId] = useState(search.get("entity") || "");
     const { data: selectedAssistant, isLoading: selectedLoading } =
@@ -262,49 +245,20 @@ export default function ColleaguesPage() {
             ref={surfaceRef}
             tabIndex={-1}
             dir={direction}
-            className="mx-auto w-full max-w-5xl space-y-6 px-4 sm:px-8 text-gray-900 outline-none dark:text-gray-100"
+            className="mx-auto w-full max-w-7xl space-y-6 px-4 pb-8 pt-5 sm:px-8 text-gray-900 outline-none dark:text-gray-100"
         >
-            <PageHeader title={t("colleagues.title")}>
-                <HeaderTabs
-                    label={t("colleagues.views")}
-                    value={view}
-                    items={["recent", "tasks", "team"].map((item) => ({
-                        value: item,
-                        label: t(
-                            item === "tasks"
-                                ? "colleagues.allTasks"
-                                : `colleagues.${item}`,
-                        ),
-                        icon:
-                            item === "recent"
-                                ? Clock3
-                                : item === "tasks"
-                                  ? ListChecks
-                                  : Users,
-                        badge:
-                            item === "recent" && unreadCount > 0 ? (
-                                <span
-                                    className="rounded-full bg-sky-600 px-1.5 text-[11px] leading-5 text-white dark:bg-sky-400 dark:text-gray-950"
-                                    aria-label={t(
-                                        "colleagues.newUpdatesCount",
-                                        { count: unreadCount },
-                                    )}
-                                >
-                                    {unreadCount}
-                                </span>
-                            ) : null,
-                    }))}
-                    onChange={(item) =>
-                        navigate({
-                            view: item,
-                            entity: null,
-                            tab: null,
-                            automation: null,
-                            edit: null,
-                            assignee: null,
-                        })
-                    }
-                />
+            <PageHeader
+                title={t(
+                    view === "team" ? "colleagues.team" : "colleagues.title",
+                )}
+            >
+                {view === "team" && (
+                    <HeaderAction
+                        icon={HelpCircle}
+                        label={t("Take a tour")}
+                        onClick={startAssistantsTour}
+                    />
+                )}
                 {view === "team" && !selected && (
                     <>
                         <HeaderAction
@@ -332,12 +286,20 @@ export default function ColleaguesPage() {
                 {view && view !== "team" && !search.get("automation") && (
                     <HeaderAction
                         icon={Plus}
-                        label={t("colleagues.giveTask")}
+                        label={t("taskDesk.newTask")}
+                        showLabel
                         variant="default"
                         onClick={() => setTaskOpen(true)}
                     />
                 )}
             </PageHeader>
+            {view === "team" &&
+                !isLoading &&
+                !loadError &&
+                !selectedId &&
+                !dialogs.view && (
+                    <AssistantsWelcome onStart={startAssistantsTour} />
+                )}
             {(error || loadError) && (
                 <p
                     role="alert"
@@ -436,6 +398,7 @@ export default function ColleaguesPage() {
                             )}
                             {!selected && !selectedLoading && (
                                 <AssistantDirectory
+                                    accountId={user?._id || user?.contextId}
                                     remote
                                     includeArchived={showArchived}
                                     assistants={colleagues}
@@ -463,324 +426,19 @@ export default function ColleaguesPage() {
                                 />
                             )}
                             {selected && (
-                                <section className="min-w-0 space-y-6 rounded-2xl border border-gray-200 bg-white p-5 sm:p-7 dark:border-gray-700 dark:bg-gray-900">
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div className="flex min-w-0 items-center gap-4">
-                                            <ColleagueAvatar
-                                                entityId={selected.id}
-                                                variant={getEntityWispVariant(
-                                                    selected,
-                                                )}
-                                                className="h-16 w-16"
-                                            />
-                                            <div className="min-w-0">
-                                                <h2 className="break-words text-2xl font-semibold">
-                                                    {selected.name}
-                                                </h2>
-                                                <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-                                                    {selected.description ||
-                                                        t("colleagues.ready")}
-                                                </p>
-                                            </div>
-                                        </div>
-                                        {selected.editable !== false && (
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="h-10 w-10 shrink-0"
-                                                aria-label={t(
-                                                    "colleagues.edit",
-                                                )}
-                                                onClick={() =>
-                                                    setForm({ ...selected })
-                                                }
-                                            >
-                                                <Pencil className="h-4 w-4" />
-                                            </Button>
-                                        )}
-                                    </div>
-                                    <div className="flex flex-wrap gap-2">
-                                        <Button
-                                            className="min-h-10"
-                                            onClick={openChat}
-                                            disabled={
-                                                chatBusy ||
-                                                selected.status === "archived"
-                                            }
-                                        >
-                                            {chatBusy ? (
-                                                <Loader2 className="me-2 h-4 w-4 animate-spin" />
-                                            ) : (
-                                                <MessageSquare className="me-2 h-4 w-4" />
-                                            )}
-                                            {t("colleagues.chat")}
-                                        </Button>
-                                        <Button
-                                            variant="outline"
-                                            className="min-h-10"
-                                            onClick={() => setTaskOpen(true)}
-                                            disabled={
-                                                selected.status === "archived"
-                                            }
-                                        >
-                                            <Plus className="me-2 h-4 w-4" />
-                                            {t("colleagues.giveTask")}
-                                        </Button>
-                                        {detailTab === "options" &&
-                                            selected.kind === "colleague" &&
-                                            selected.isOwner === true && (
-                                                <Button
-                                                    variant="ghost"
-                                                    className="min-h-10"
-                                                    disabled={save.isPending}
-                                                    onClick={() =>
-                                                        changeStatus(
-                                                            selected.status ===
-                                                                "active"
-                                                                ? "paused"
-                                                                : "active",
-                                                        )
-                                                    }
-                                                >
-                                                    {selected.status ===
-                                                    "active" ? (
-                                                        <Pause className="me-2 h-4 w-4" />
-                                                    ) : (
-                                                        <Play className="me-2 h-4 w-4" />
-                                                    )}
-                                                    {t(
-                                                        selected.status ===
-                                                            "active"
-                                                            ? "colleagues.pause"
-                                                            : "colleagues.resume",
-                                                    )}
-                                                </Button>
-                                            )}
-                                    </div>
-                                    {selected.status !== "active" && (
-                                        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                                            {t(
-                                                selected.status === "paused"
-                                                    ? "colleagues.pauseNote"
-                                                    : "colleagues.archiveNote",
-                                            )}
-                                        </p>
-                                    )}
-                                    {detailTab === "options" && (
-                                        <div>
-                                            <h3 className="text-sm font-semibold">
-                                                {t("colleagues.instructions")}
-                                            </h3>
-                                            <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-gray-600 dark:text-gray-400">
-                                                {selected.instructions ||
-                                                    t(
-                                                        "colleagues.noInstructions",
-                                                    )}
-                                            </p>
-                                        </div>
-                                    )}
-                                    <div
-                                        role="tablist"
-                                        aria-label={t("colleagues.details")}
-                                        className="flex gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-700"
-                                    >
-                                        {[
-                                            "tasks",
-                                            "options",
-                                            "memory",
-                                            ...(selected.materialsContext
-                                                ? ["materials"]
-                                                : []),
-                                        ].map((tab) => (
-                                            <button
-                                                key={tab}
-                                                type="button"
-                                                role="tab"
-                                                aria-selected={
-                                                    detailTab === tab
-                                                }
-                                                onClick={() => {
-                                                    setDetailTab(tab);
-                                                    navigate({
-                                                        view: "team",
-                                                        entity: selected.id,
-                                                        tab,
-                                                    });
-                                                }}
-                                                className={`min-h-10 px-4 text-sm ${detailTab === tab ? "border-b-2 border-sky-500 text-sky-700 dark:text-sky-300" : "text-gray-600 dark:text-gray-400"}`}
-                                            >
-                                                {t(`colleagues.${tab}`)}
-                                            </button>
-                                        ))}
-                                    </div>
-                                    {detailTab === "materials" &&
-                                        selected.materialsContext && (
-                                            <AssistantResources
-                                                key={selected.id}
-                                                assistant={selected}
-                                            />
-                                        )}
-                                    {detailTab === "options" && (
-                                        <EntityOptions
-                                            key={selected.id}
-                                            entity={selected}
-                                        />
-                                    )}
-                                    {detailTab === "memory" && (
-                                        <div className="space-y-4">
-                                            <p className="text-sm leading-6 text-gray-600 dark:text-gray-400">
-                                                {t(
-                                                    selected.kind === "personal"
-                                                        ? "colleagues.personalMemoryNote"
-                                                        : "colleagues.separateMemoryNote",
-                                                )}
-                                            </p>
-                                            {selected.useMemory !== false &&
-                                            selected.memoryContextId &&
-                                            user ? (
-                                                <MemoryEditorContent
-                                                    key={selected.id}
-                                                    user={{
-                                                        ...user,
-                                                        contextId:
-                                                            selected.memoryContextId,
-                                                    }}
-                                                    aiName={selected.name}
-                                                    onSaved={() => {}}
-                                                    onClose={() =>
-                                                        setDetailTab("options")
-                                                    }
-                                                />
-                                            ) : (
-                                                <p>
-                                                    {t(
-                                                        "colleagues.memoryUnavailable",
-                                                    )}
-                                                </p>
-                                            )}
-                                        </div>
-                                    )}
-                                    {detailTab === "tasks" && (
-                                        <div className="pt-1">
-                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                                <h3 className="font-semibold">
-                                                    {t("colleagues.tasks")}
-                                                </h3>
-                                                <Button
-                                                    variant="link"
-                                                    className="min-h-10 px-0"
-                                                    onClick={() =>
-                                                        navigate({
-                                                            view: "tasks",
-                                                            assignee:
-                                                                selected.id,
-                                                            automation: null,
-                                                            edit: null,
-                                                        })
-                                                    }
-                                                >
-                                                    {t("colleagues.allTasks")}
-                                                    <ArrowUpRight className="ms-1 h-4 w-4" />
-                                                </Button>
-                                            </div>
-                                            {!assignedTasks.length ? (
-                                                <p className="rounded-xl bg-gray-50 p-4 text-sm leading-6 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
-                                                    {t("colleagues.noTasks")}
-                                                </p>
-                                            ) : (
-                                                <ul className="space-y-2">
-                                                    {assignedTasks.map(
-                                                        (task) => (
-                                                            <li key={task._id}>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        navigate(
-                                                                            {
-                                                                                view: "tasks",
-                                                                                assignee:
-                                                                                    selected.id,
-                                                                                automation:
-                                                                                    task._id,
-                                                                                edit: null,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                    className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl bg-gray-50 p-3 text-start hover:bg-gray-100 dark:bg-gray-800 dark:hover:bg-gray-700"
-                                                                >
-                                                                    <span className="min-w-0">
-                                                                        <span className="block break-words text-sm font-medium">
-                                                                            {
-                                                                                task.name
-                                                                            }
-                                                                        </span>
-                                                                        {isAutomationUnread(
-                                                                            task,
-                                                                            lastViewedAt,
-                                                                            readReceipts,
-                                                                        ) && (
-                                                                            <span className="mt-1 block text-xs font-semibold text-sky-700 dark:text-sky-300">
-                                                                                {t(
-                                                                                    "New automation result",
-                                                                                )}
-                                                                            </span>
-                                                                        )}
-                                                                        <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                                                                            {t(
-                                                                                task
-                                                                                    .schedule
-                                                                                    ?.frequency ===
-                                                                                    "files"
-                                                                                    ? "colleagues.fileTrigger"
-                                                                                    : task.enabled
-                                                                                      ? "colleagues.scheduled"
-                                                                                      : "colleagues.manual",
-                                                                            )}
-                                                                        </span>
-                                                                    </span>
-                                                                    <ArrowUpRight className="h-4 w-4 shrink-0" />
-                                                                </button>
-                                                            </li>
-                                                        ),
-                                                    )}
-                                                </ul>
-                                            )}
-                                        </div>
-                                    )}
-                                    {detailTab === "options" &&
-                                        selected.directory && (
-                                            <div className="flex items-start gap-2 rounded-xl bg-sky-50 p-3 text-xs leading-5 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200">
-                                                <Users className="mt-0.5 h-4 w-4 shrink-0" />
-                                                <span>
-                                                    {t(
-                                                        "colleagues.workspaceNote",
-                                                    )}
-                                                    <code
-                                                        className="mt-1 block break-all"
-                                                        dir="ltr"
-                                                    >
-                                                        {selected.directory}
-                                                    </code>
-                                                </span>
-                                            </div>
-                                        )}
-                                    {detailTab === "options" &&
-                                        selected.kind === "colleague" &&
-                                        selected.isOwner === true &&
-                                        selected.status !== "archived" && (
-                                            <Button
-                                                variant="ghost"
-                                                className="min-h-10 text-gray-500 dark:text-gray-400"
-                                                disabled={save.isPending}
-                                                onClick={() =>
-                                                    changeStatus("archived")
-                                                }
-                                            >
-                                                <Archive className="me-2 h-4 w-4" />
-                                                {t("colleagues.archive")}
-                                            </Button>
-                                        )}
-                                </section>
+                                <AssistantProfile
+                                    key={selected.id}
+                                    assistant={selected}
+                                    user={user}
+                                    tasks={assignedTasks}
+                                    onChat={openChat}
+                                    chatBusy={chatBusy}
+                                    onTask={() => setTaskOpen(true)}
+                                    onEdit={() => setForm({ ...selected })}
+                                    onStatus={changeStatus}
+                                    busy={save.isPending}
+                                    initialSection={detailTab}
+                                />
                             )}
                         </div>
                     )}

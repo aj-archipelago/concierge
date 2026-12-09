@@ -1,8 +1,11 @@
 "use client";
+import { isMediaModelTemporarilyUnavailable } from "../../utils/mediaAvailability";
+import MediaAvailabilityNotice from "./MediaAvailabilityNotice";
 import { describeMediaGenerationError } from "../../utils/mediaGenerationErrors";
 
 import PageHeader from "../../layout/PageHeader";
 import {
+    mediaGenerationInputError,
     requiresReferenceVideo,
     REFERENCE_VIDEO_REQUIRED,
 } from "../../utils/mediaGenerationValidation.js";
@@ -120,17 +123,25 @@ import {
     sanitizeMediaModelSettings,
     sanitizeMediaSettings,
 } from "../../utils/mediaGenerationSettings";
-import { buildMediaModelControls } from "../../utils/mediaModelControls";
+import {
+    buildMediaDurationOptions,
+    buildMediaModelControls,
+} from "../../utils/mediaModelControls";
 import {
     resolveMediaModelOptions,
     reconcileMediaModelOptions,
 } from "../../utils/mediaModelOptions";
-import { getVideoFrameReferenceTarget } from "../../utils/mediaVideoFrameReferences";
+import {
+    getVideoFrameReferenceTarget,
+    isFullVideoRole,
+    VIDEO_REFERENCE_ROLE,
+} from "../../utils/mediaVideoFrameReferences";
 import {
     dedupeMediaItemsForDisplay,
     extractMediaBlobPathFromUrl,
     isLikelyRawStorageFileForProcessingMedia,
 } from "./mediaItemDeduplication";
+import { deleteMediaSelection } from "./mediaDeletion";
 import {
     isProcessingGeneratedMediaItem,
     isStorageSyncMediaItem,
@@ -1063,13 +1074,36 @@ function MediaGenerationFlow({
                                 title: t("Choose a model for {{job}}", {
                                     job: selectedJob?.title || t("media"),
                                 }),
-                                detail: t("{{count}} models available", {
-                                    count: modelOptions.length,
+                                detail: t("mediaAvailability.availableCount", {
+                                    count: modelOptions.filter(
+                                        (modelName) =>
+                                            !isMediaModelTemporarilyUnavailable(
+                                                modelMap.get(modelName) ||
+                                                    modelName,
+                                            ),
+                                    ).length,
                                 }),
                             })}
                             <div className="media-flow-model-grid">
+                                {modelOptions.length > 0 &&
+                                    modelOptions.every((modelName) =>
+                                        isMediaModelTemporarilyUnavailable(
+                                            modelMap.get(modelName) ||
+                                                modelName,
+                                        ),
+                                    ) && (
+                                        <p className="col-span-full text-sm text-gray-600 dark:text-gray-300">
+                                            {t(
+                                                "mediaAvailability.categoryUnavailable",
+                                            )}
+                                        </p>
+                                    )}
                                 {modelOptions.map((modelName) => {
                                     const meta = modelMap.get(modelName);
+                                    const unavailable =
+                                        isMediaModelTemporarilyUnavailable(
+                                            meta || modelName,
+                                        );
                                     const displayName =
                                         getDisplayName(modelName);
                                     const providerInfo = getModelProviderInfo(
@@ -1081,7 +1115,8 @@ function MediaGenerationFlow({
                                         <button
                                             type="button"
                                             key={modelName}
-                                            className="media-flow-model-tile"
+                                            className="media-flow-model-tile disabled:cursor-not-allowed disabled:opacity-60"
+                                            disabled={unavailable}
                                             title={displayName}
                                             onClick={() =>
                                                 onModelSelect(modelName)
@@ -1098,7 +1133,11 @@ function MediaGenerationFlow({
                                                     {displayName}
                                                 </span>
                                                 <span className="media-flow-model-detail">
-                                                    {providerInfo.label}
+                                                    {unavailable
+                                                        ? t(
+                                                              "mediaAvailability.label",
+                                                          )
+                                                        : providerInfo.label}
                                                 </span>
                                             </span>
                                             <MediaModelProviderIcon
@@ -1747,6 +1786,18 @@ function MediaModelSelectContent({
     emptyLabel = "No models",
 }) {
     const { t } = useTranslation();
+    const orderedModelGroups = modelGroups.map((group) => ({
+        ...group,
+        models: [...group.models].sort(
+            (a, b) =>
+                Number(
+                    isMediaModelTemporarilyUnavailable(getModelMeta(a) || a),
+                ) -
+                Number(
+                    isMediaModelTemporarilyUnavailable(getModelMeta(b) || b),
+                ),
+        ),
+    }));
     const initialExpandedKey = useMemo(
         () =>
             modelGroups.find((group) => group.models.includes(selectedModel))
@@ -1802,7 +1853,7 @@ function MediaModelSelectContent({
                 <X className="h-3.5 w-3.5" />
             </button>
             <div className="media-model-select-tree">
-                {modelGroups.map(({ key, title, symbol, models }) => (
+                {orderedModelGroups.map(({ key, title, symbol, models }) => (
                     <div
                         key={key}
                         className={`media-model-select-category media-model-select-category-${key}`}
@@ -1844,6 +1895,11 @@ function MediaModelSelectContent({
                             <div className="media-model-select-children">
                                 {models.length > 0 ? (
                                     models.map((modelName) => {
+                                        const unavailable =
+                                            isMediaModelTemporarilyUnavailable(
+                                                getModelMeta(modelName) ||
+                                                    modelName,
+                                            );
                                         const displayName =
                                             getDisplayName(modelName);
                                         const providerInfo =
@@ -1857,6 +1913,7 @@ function MediaModelSelectContent({
                                                 key={modelName}
                                                 value={modelName}
                                                 className="media-model-select-item"
+                                                disabled={unavailable}
                                                 onClick={() =>
                                                     onModelSelect?.(modelName)
                                                 }
@@ -1881,6 +1938,13 @@ function MediaModelSelectContent({
                                                         <span className="media-model-select-name">
                                                             {displayName}
                                                         </span>
+                                                        {unavailable && (
+                                                            <span className="text-xs text-amber-800 dark:text-amber-200">
+                                                                {t(
+                                                                    "mediaAvailability.label",
+                                                                )}
+                                                            </span>
+                                                        )}
                                                     </span>
                                                 </div>
                                             </SelectItem>
@@ -2547,12 +2611,12 @@ function getReferenceDragPayload(file) {
     };
 }
 
-function getReferenceMediaForTargetKind(file, referenceKind) {
+function getReferenceMediaForTargetKind(file, referenceKind, videoRole) {
     const media = getReferenceMediaFromFile(file);
     if (referenceKind === "video" && media?.type === "video") {
         return {
             ...media,
-            inputImageRole: VIDEO_EXTEND_REFERENCE_ROLE,
+            inputImageRole: videoRole || VIDEO_EXTEND_REFERENCE_ROLE,
         };
     }
     return media;
@@ -2730,6 +2794,10 @@ const getInputImageReferences = (media) => {
 };
 
 const REFERENCE_IMAGE_ROLE_LABELS = {
+    video_reference: "Video Reference",
+    middle_frame: "Middle Frame",
+    source: "Source Image",
+    mask: "Edit Mask",
     start_frame: "Start Frame",
     end_frame: "End Frame",
     reference: "Reference",
@@ -2896,6 +2964,8 @@ const getDefaultReferenceImageRole = (
     { preferExtend = false } = {},
 ) => {
     if (!supportedRoles.length) return "";
+    if (supportedRoles.includes(VIDEO_REFERENCE_ROLE))
+        return VIDEO_REFERENCE_ROLE;
     if (preferExtend && supportedRoles.includes(VIDEO_EXTEND_REFERENCE_ROLE)) {
         return VIDEO_EXTEND_REFERENCE_ROLE;
     }
@@ -4283,14 +4353,14 @@ function MediaPage() {
         (modelName) => {
             const apiModel = modelMap.get(modelName);
             if (apiModel?.availableDurations) {
-                return apiModel.availableDurations.map((v) => ({
-                    value: v,
-                    label: `${v}s`,
-                }));
+                return buildMediaDurationOptions(
+                    apiModel.availableDurations,
+                    t,
+                );
             }
             return [];
         },
-        [modelMap],
+        [modelMap, t],
     );
     const getDisplayName = useCallback(
         (modelName) => {
@@ -4703,9 +4773,13 @@ function MediaPage() {
             ) && getMaxVideoInputCount(selectedModelMeta) > 0
         );
     }, [selectedModelMeta]);
+    const supportsFullVideoReference =
+        selectedModelMeta?.videoInputModes?.includes(VIDEO_REFERENCE_ROLE);
     const supportsInputImageRoles = selectedReferenceRoleOptions.length > 0;
     const supportsReferenceRoles =
-        supportsInputImageRoles || supportsVideoExtendReferences;
+        supportsInputImageRoles ||
+        supportsVideoExtendReferences ||
+        supportsFullVideoReference;
     const isSelectedVeoModel = useMemo(
         () =>
             getModelProviderInfo(selectedModelMeta, activeMediaModel).key ===
@@ -5110,15 +5184,21 @@ function MediaPage() {
 
             const videoRoles = imageRoles.filter(
                 (role) =>
-                    role === "reference" ||
+                    (role === "reference" && !supportsFullVideoReference) ||
                     isVideoFrameReferenceRole(selectedModelMeta, role),
             );
+            if (supportsFullVideoReference)
+                videoRoles.push(VIDEO_REFERENCE_ROLE);
             if (supportsVideoExtendReferences) {
                 videoRoles.push(VIDEO_EXTEND_REFERENCE_ROLE);
             }
             return Array.from(new Set(videoRoles));
         },
-        [selectedModelMeta, supportsVideoExtendReferences],
+        [
+            selectedModelMeta,
+            supportsVideoExtendReferences,
+            supportsFullVideoReference,
+        ],
     );
 
     const getSelectedReferenceRoleOptions = useCallback(
@@ -5166,7 +5246,7 @@ function MediaPage() {
                     inputImageRolesById[mediaId] ||
                     media?.inputImageRole ||
                     getSelectedImageRole(media, index);
-                return role === VIDEO_EXTEND_REFERENCE_ROLE ? "video" : "image";
+                return isFullVideoRole(role) ? "video" : "image";
             }
             return "image";
         },
@@ -5281,6 +5361,9 @@ function MediaPage() {
                 const media = getReferenceMediaForTargetKind(
                     file,
                     options.referenceKind,
+                    supportsFullVideoReference
+                        ? VIDEO_REFERENCE_ROLE
+                        : VIDEO_EXTEND_REFERENCE_ROLE,
                 );
                 const id = getSelectedMediaId(media) || createFileId(media);
                 if (id) {
@@ -5334,6 +5417,7 @@ function MediaPage() {
         },
         [
             getReferenceMaxForKind,
+            supportsFullVideoReference,
             getSelectedReferenceParameterKind,
             referencesByParameterKind,
             selectedImagesObjects,
@@ -5611,7 +5695,7 @@ function MediaPage() {
                         return reference;
                     }
                     const role = getSelectedImageRole(reference, index);
-                    if (role === VIDEO_EXTEND_REFERENCE_ROLE) {
+                    if (isFullVideoRole(role)) {
                         return {
                             ...reference,
                             inputImageRole: role,
@@ -5635,9 +5719,7 @@ function MediaPage() {
                 index,
                 key: id || `${index}`,
                 role,
-                isVideoExtend:
-                    item?.type === "video" &&
-                    role === VIDEO_EXTEND_REFERENCE_ROLE,
+                isFullVideo: item?.type === "video" && isFullVideoRole(role),
                 isVideoFrame:
                     item?.type === "video" &&
                     isVideoFrameReferenceRole(selectedModelMeta, role),
@@ -5665,7 +5747,7 @@ function MediaPage() {
         ).max;
         const allowedVideoKeys = new Set(
             entries
-                .filter((entry) => entry.isVideoExtend)
+                .filter((entry) => entry.isFullVideo)
                 .slice(0, maxVideos)
                 .map((entry) => entry.key),
         );
@@ -5680,7 +5762,7 @@ function MediaPage() {
             allowedKeys,
             excludedKeys,
             selectedImageCount: imageEntries.length,
-            selectedVideoCount: entries.filter((entry) => entry.isVideoExtend)
+            selectedVideoCount: entries.filter((entry) => entry.isFullVideo)
                 .length,
             allowedImageCount: allowedImageKeys.size,
             allowedVideoCount: allowedVideoKeys.size,
@@ -5954,7 +6036,31 @@ function MediaPage() {
     ).length;
     const hasCurrentParameterSettings =
         modelGuidanceItems.length > 0 || selectedReferenceCount > 0;
+    const inputContractMessage = mediaGenerationInputError({
+        model: selectedModelMeta?.modelId || selectedModel,
+        settings: {
+            models: {
+                [selectedModelMeta?.modelId || selectedModel]:
+                    currentModelSettings,
+            },
+        },
+        references: [
+            ...selectedReferencesForGeneration,
+            ...selectedAudiosForInput,
+        ].map((item) => ({
+            ...item,
+            url: item.url || item.azureUrl || item.gcsUrl,
+            role: getSelectedImageRole(item),
+            mimeType: item.mimeType || item.contentType,
+        })),
+    });
     const generationValidationMessage =
+        (isMediaModelTemporarilyUnavailable(
+            selectedModelMeta || activeMediaModel,
+        )
+            ? t("mediaAvailability.modelUnavailable")
+            : "") ||
+        (inputContractMessage ? t(inputContractMessage) : "") ||
         veoInputImageFormatMessage ||
         selectedModelReferenceMessage ||
         voiceDesignDescriptionMessage;
@@ -6223,6 +6329,8 @@ function MediaPage() {
                 mediaModels,
             );
             const modelMeta = modelMap.get(modelName);
+            if (isMediaModelTemporarilyUnavailable(modelMeta || modelName))
+                return;
             selectedModelRef.current = modelName;
             flushSync(() => {
                 setSelectedGenerationModel(modelName);
@@ -6367,40 +6475,21 @@ function MediaPage() {
 
     const handleUnifiedDelete = useCallback(
         async (files) => {
-            const routingParams = buildMediaHelperFileParams({
-                storageTarget: mediaStorageTarget,
-            });
-
-            for (const file of files) {
-                const media = file?._mediaItem || file;
-                if (media?.taskId) {
-                    await deleteMediaItem.mutateAsync(media.taskId);
-                    continue;
-                }
-
-                const blobPath = file?.blobPath || media?.blobPath;
-                const hash = file?.hash || media?.hash;
-                if (!blobPath && !hash) continue;
-
-                const deleteUrl = new URL(
-                    "/api/files/delete",
-                    window.location.origin,
-                );
-                if (blobPath) deleteUrl.searchParams.set("blobPath", blobPath);
-                if (hash) deleteUrl.searchParams.set("hash", hash);
-                for (const [key, value] of Object.entries(routingParams)) {
-                    deleteUrl.searchParams.set(key, value);
-                }
-                const response = await fetch(deleteUrl.toString(), {
-                    method: "DELETE",
+            let results;
+            let failure;
+            try {
+                results = await deleteMediaSelection(files, {
+                    deleteMediaItem: (taskId) =>
+                        deleteMediaItem.mutateAsync(taskId),
+                    storageTarget: mediaStorageTarget,
+                    origin: window.location.origin,
                 });
-                if (!response.ok) {
-                    const data = await response.json().catch(() => ({}));
-                    throw new Error(data.error || response.statusText);
-                }
+            } catch (error) {
+                results = error.results;
+                failure = error;
             }
             const deletedIds = new Set(
-                files
+                (results?.deletedFiles || [])
                     .map((file) => getSelectedMediaId(file?._mediaItem || file))
                     .filter(Boolean),
             );
@@ -6413,6 +6502,7 @@ function MediaPage() {
                 );
                 setSelectedImagesObjects(nextReferenceObjects);
             }
+            if (failure) throw failure;
         },
         [
             deleteMediaItem,
@@ -6875,6 +6965,20 @@ function MediaPage() {
             }`}
             dir={direction}
         >
+            {mediaModels?.some(isMediaModelTemporarilyUnavailable) && (
+                <MediaAvailabilityNotice
+                    modelUnavailable={
+                        isGenerationModelConfirmed &&
+                        isMediaModelTemporarilyUnavailable(
+                            selectedModelMeta || activeMediaModel,
+                        )
+                    }
+                    onChooseModel={() => {
+                        setIsGenerationModelConfirmed(false);
+                        setGenerationFlowStepIndex(0);
+                    }}
+                />
+            )}
             <input
                 ref={referenceUpload.inputRef}
                 type="file"
@@ -8401,10 +8505,7 @@ function SettingsDialog({
     const getAvailableDurations = (modelName) => {
         const durations = modelMap.get(modelName)?.availableDurations;
         if (durations) {
-            return durations.map((v) => ({
-                value: v,
-                label: `${v}s`,
-            }));
+            return buildMediaDurationOptions(durations, t);
         }
         return [];
     };

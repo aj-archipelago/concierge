@@ -115,7 +115,8 @@ describe("useStreamingMessages – endStream cache write", () => {
                     currentEntityId: options.currentEntityId,
                     updateChatHook: { mutateAsync: jest.fn() },
                     onClientSideToolHeartbeat:
-                        options.onClientSideToolHeartbeat || jest.fn(),
+                        options.onClientSideToolHeartbeat ||
+                        jest.fn().mockResolvedValue(true),
                     onClientSideToolCall:
                         options.onClientSideToolCall || jest.fn(),
                     onStreamComplete: options.onStreamComplete || jest.fn(),
@@ -683,7 +684,7 @@ describe("useStreamingMessages – endStream cache write", () => {
     it("acks client-side tool markers immediately from the stream reader", async () => {
         const chatId = "chat_client_tool_heartbeat";
         const onClientSideToolCall = jest.fn(() => Promise.resolve());
-        const onClientSideToolHeartbeat = jest.fn(() => Promise.resolve());
+        const onClientSideToolHeartbeat = jest.fn(() => Promise.resolve(true));
 
         queryClient.setQueryData(["chat", chatId], {
             _id: chatId,
@@ -727,6 +728,73 @@ describe("useStreamingMessages – endStream cache write", () => {
         });
     });
 
+    it.each([false, true])(
+        "requires the owning server acknowledgement before execution (accepted: %s)",
+        async (accepted) => {
+            const chatId = `chat-ack-${accepted}`;
+            let acknowledge;
+            const ack = new Promise((resolve) => {
+                acknowledge = resolve;
+            });
+            const onClientSideToolCall = jest.fn();
+            const onClientSideToolHeartbeat = jest.fn(() => ack);
+            const { response, pushEvent } = createMockSSEStream();
+            const { result } = renderStreamHook(chatId, {
+                onClientSideToolCall,
+                onClientSideToolHeartbeat,
+            });
+            act(() => {
+                result.current.setSubscriptionId(response);
+            });
+            pushEvent("info", {
+                info: JSON.stringify({
+                    clientSideTool: true,
+                    toolCallbackId: "ack-required",
+                    toolCallbackName: "Edit",
+                }),
+            });
+            await waitFor(() =>
+                expect(onClientSideToolHeartbeat).toHaveBeenCalledTimes(1),
+            );
+            expect(onClientSideToolCall).not.toHaveBeenCalled();
+            await act(async () => {
+                acknowledge(accepted);
+            });
+            expect(onClientSideToolCall).toHaveBeenCalledTimes(
+                accepted ? 1 : 0,
+            );
+            expect(
+                onClientSideToolHeartbeat.mock.calls[0][0].executionId,
+            ).toBeTruthy();
+        },
+    );
+
+    it("reuses its execution ID and dispatches once after a transient claim failure", async () => {
+        const heartbeat = jest
+            .fn()
+            .mockResolvedValueOnce(false)
+            .mockResolvedValue(true);
+        const call = jest.fn();
+        const { response, pushEvent } = createMockSSEStream();
+        const { result } = renderStreamHook("chat-retry-claim", {
+            onClientSideToolCall: call,
+            onClientSideToolHeartbeat: heartbeat,
+        });
+        act(() => result.current.setSubscriptionId(response));
+        pushEvent("info", {
+            info: JSON.stringify({
+                clientSideTool: true,
+                toolCallbackId: "retry-claim",
+                toolCallbackName: "Edit",
+            }),
+        });
+        await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+        expect(heartbeat).toHaveBeenCalledTimes(2);
+        expect(heartbeat.mock.calls[1][0].executionId).toBe(
+            heartbeat.mock.calls[0][0].executionId,
+        );
+    });
+
     it("keeps heartbeating while a client-side tool remains in progress", async () => {
         jest.useFakeTimers();
         try {
@@ -738,7 +806,9 @@ describe("useStreamingMessages – endStream cache write", () => {
                         finishTool = resolve;
                     }),
             );
-            const onClientSideToolHeartbeat = jest.fn(() => Promise.resolve());
+            const onClientSideToolHeartbeat = jest.fn(() =>
+                Promise.resolve(true),
+            );
 
             queryClient.setQueryData(["chat", chatId], {
                 _id: chatId,
@@ -791,7 +861,7 @@ describe("useStreamingMessages – endStream cache write", () => {
         global.requestAnimationFrame = jest.fn(() => 1);
         const chatId = "chat_paused_paint_tool";
         const onClientSideToolCall = jest.fn(async () => {});
-        const onClientSideToolHeartbeat = jest.fn(async () => {});
+        const onClientSideToolHeartbeat = jest.fn(async () => true);
         try {
             queryClient.setQueryData(["chat", chatId], {
                 _id: chatId,
@@ -834,7 +904,7 @@ describe("useStreamingMessages – endStream cache write", () => {
 
     it("heartbeats with the Cortex subscription id, not unknown", async () => {
         const chatId = "chat_client_tool_request_id";
-        const onClientSideToolHeartbeat = jest.fn(() => Promise.resolve());
+        const onClientSideToolHeartbeat = jest.fn(() => Promise.resolve(true));
 
         queryClient.setQueryData(["chat", chatId], {
             _id: chatId,
@@ -889,7 +959,9 @@ describe("useStreamingMessages – endStream cache write", () => {
                         isChatLoading: true,
                     },
                     updateChatHook: { mutateAsync: jest.fn() },
-                    onClientSideToolHeartbeat: jest.fn(),
+                    onClientSideToolHeartbeat: jest
+                        .fn()
+                        .mockResolvedValue(true),
                     onClientSideToolCall,
                     onStreamComplete: jest.fn(),
                     onStreamDetached: jest.fn(),
@@ -926,7 +998,9 @@ describe("useStreamingMessages – endStream cache write", () => {
                         isChatLoading: true,
                     },
                     updateChatHook: { mutateAsync: jest.fn() },
-                    onClientSideToolHeartbeat: jest.fn(),
+                    onClientSideToolHeartbeat: jest
+                        .fn()
+                        .mockResolvedValue(true),
                     onClientSideToolCall: lateHandler,
                     onStreamComplete: jest.fn(),
                     onStreamDetached: jest.fn(),
@@ -1046,7 +1120,9 @@ describe("useStreamingMessages – endStream cache write", () => {
                         isChatLoading: true,
                     },
                     updateChatHook: { mutateAsync: jest.fn() },
-                    onClientSideToolHeartbeat: jest.fn(),
+                    onClientSideToolHeartbeat: jest
+                        .fn()
+                        .mockResolvedValue(true),
                     onClientSideToolCall: jest.fn(),
                     onStreamComplete: jest.fn(),
                     onStreamDetached: jest.fn(),
@@ -1367,7 +1443,9 @@ describe("useStreamingMessages – endStream cache write", () => {
                         isChatLoading,
                     },
                     updateChatHook: { mutateAsync: jest.fn() },
-                    onClientSideToolHeartbeat: jest.fn(),
+                    onClientSideToolHeartbeat: jest
+                        .fn()
+                        .mockResolvedValue(true),
                     onClientSideToolCall: jest.fn(),
                     onStreamComplete,
                     onStreamDetached: jest.fn(),

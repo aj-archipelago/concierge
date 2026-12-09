@@ -18,7 +18,7 @@ jest.mock("./TeamConversationButton", () => ({
 }));
 jest.mock("./TeamJobControls", () => ({
     __esModule: true,
-    default: () => null,
+    default: ({ team }) => <button>Resume {team.teamId}</button>,
 }));
 const translate = (key, values = {}) =>
     (en[key] || key).replace(/{{(\w+)}}/g, (_, name) => values[name]);
@@ -85,6 +85,24 @@ beforeEach(() => {
     jest.clearAllMocks();
     useAssistantTeams.mockReturnValue(query());
     useAssistantTeam.mockReturnValue({ data: team, refetch: jest.fn() });
+});
+it("offers recovery for the latest failed assignment ahead of an older waiting team", () => {
+    const failed = {
+        ...team,
+        teamId: "failed",
+        taskStatus: "failed",
+        title: "Current article",
+    };
+    useAssistantTeams.mockReturnValue({
+        data: { pages: [{ teams: [failed, team] }] },
+    });
+    render(<ChatTeamActivity chatId="source" />);
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/teams/failed");
+    expect(screen.getByRole("button", { name: "Resume failed" })).toBeVisible();
+    fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: team.teamId },
+    });
+    expect(screen.queryByRole("button", { name: "Resume failed" })).toBeNull();
 });
 it("shows the team as it is recruited and changes its status when an assignment starts", () => {
     const { rerender } = render(<ChatTeamActivity chatId="source" />);
@@ -284,4 +302,91 @@ it("puts the reviewed result before the roster", () => {
         result.compareDocumentPosition(people) &
             Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+});
+
+it("surfaces a returned finding and offers the private conversation when a question arrives", () => {
+    const job = {
+        ...team,
+        assignments: [
+            {
+                status: "answered",
+                purpose: "assignment",
+                to: "pixel",
+                result: {
+                    outcome: "completed",
+                    summary: "Two locations verified.",
+                },
+            },
+        ],
+    };
+    useAssistantTeams.mockReturnValue({ data: { pages: [{ teams: [job] }] } });
+    const view = render(<ChatTeamActivity chatId="source" />);
+    expect(
+        screen.getByText("Latest finding: Two locations verified."),
+    ).toBeVisible();
+    useAssistantTeams.mockReturnValue({
+        data: {
+            pages: [
+                {
+                    teams: [
+                        {
+                            ...job,
+                            assignments: [
+                                ...job.assignments,
+                                {
+                                    to: "user",
+                                    status: "pending",
+                                    request: "Which location should I publish?",
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+    view.rerender(<ChatTeamActivity chatId="source" />);
+    expect(screen.getByText("Which location should I publish?")).toBeVisible();
+    expect(
+        screen.getByRole("button", { name: "Answer in chat" }),
+    ).toHaveAttribute("data-chat-id", "source");
+});
+
+it("opens the first completed HTML once in the owning chat and lets the user reopen another", () => {
+    sessionStorage.clear();
+    const preview = jest.fn();
+    const downloads = [
+        { name: "notes.docx", url: "/word" },
+        { name: "brief.html", url: "/first" },
+        { name: "chart.htm", url: "/second" },
+    ];
+    const { rerender } = render(
+        <ChatTeamActivity chatId="source" onPreview={preview} />,
+    );
+    expect(preview).not.toHaveBeenCalled();
+    useAssistantTeams.mockReturnValue({
+        ...query(),
+        data: {
+            pages: [
+                {
+                    teams: [
+                        {
+                            ...team,
+                            state: "completed",
+                            taskStatus: "completed",
+                            downloads,
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+    rerender(<ChatTeamActivity chatId="source" onPreview={preview} />);
+    expect(preview).toHaveBeenCalledWith(downloads[1], "source");
+    rerender(<ChatTeamActivity chatId="source" onPreview={preview} />);
+    expect(preview).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+        screen.getByRole("button", { name: "Open chart.htm in Canvas" }),
+    );
+    expect(preview).toHaveBeenLastCalledWith(downloads[2], "source");
 });

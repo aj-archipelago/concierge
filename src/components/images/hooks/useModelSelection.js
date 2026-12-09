@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useMediaModels } from "../../../../app/queries/modelMetadata";
+import { isMediaModelTemporarilyUnavailable } from "../../../utils/mediaAvailability";
 
 const getModelGenerationOutputType = (modelSettings = {}, modelMeta = null) => {
     const type = modelSettings.type || modelMeta?.category || "image";
@@ -58,6 +59,14 @@ export const useModelSelection = ({
                 }
             }
             const sortByDisplayName = (a, b) =>
+                Number(
+                    isMediaModelTemporarilyUnavailable(modelMap.get(a) || a),
+                ) -
+                    Number(
+                        isMediaModelTemporarilyUnavailable(
+                            modelMap.get(b) || b,
+                        ),
+                    ) ||
                 (modelMap.get(a)?.displayName || a).localeCompare(
                     modelMap.get(b)?.displayName || b,
                 );

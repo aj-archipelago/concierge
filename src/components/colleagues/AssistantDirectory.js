@@ -4,6 +4,9 @@ import { useTranslation } from "react-i18next";
 import { useAssistantDirectory } from "../../hooks/useColleagues";
 import { Input } from "@/components/ui/input";
 import ColleagueAvatar, { getEntityWispVariant } from "./ColleagueAvatar";
+import AssistantBrowseGroups, {
+    useAssistantRecents,
+} from "./AssistantBrowseGroups";
 import AssistantList, { ASSISTANT_COLUMNS } from "./AssistantList";
 import { LanguageContext } from "../../contexts/LanguageProvider";
 import {
@@ -30,6 +33,7 @@ export default function AssistantDirectory({
     remote = false,
     includeArchived = false,
     onSelect,
+    accountId,
     unreadCount = () => 0,
 }) {
     const { t } = useTranslation();
@@ -41,7 +45,7 @@ export default function AssistantDirectory({
     const [query, setQuery] = useState("");
     useEffect(() => {
         const timer = setTimeout(() => {
-            setQuery(controls.query);
+            setQuery(controls.query.trim());
             setOffset(0);
         }, 200);
         return () => clearTimeout(timer);
@@ -49,7 +53,19 @@ export default function AssistantDirectory({
     const serverSort = ["name", "description", "status"].includes(controls.sort)
         ? controls.sort
         : "name";
+    const { recentIds, remember } = useAssistantRecents(accountId);
+    const select = (assistant) => {
+        remember(assistant.id);
+        onSelect(assistant);
+    };
+    const grouped =
+        remote &&
+        !query &&
+        controls.access === "all" &&
+        controls.status === "all" &&
+        !includeArchived;
     const directory = useAssistantDirectory({
+        ...(grouped && { group: "featured", recentIds }),
         enabled: remote,
         query,
         offset,
@@ -174,7 +190,18 @@ export default function AssistantDirectory({
                       .includes(search),
           );
     return (
-        <div dir={direction} className="min-w-0 space-y-3">
+        <div dir={direction} className="min-w-0 space-y-6">
+            <div className="mb-8 max-w-2xl">
+                <p className="mb-3 text-xs font-semibold uppercase tracking-[0.18em] text-sky-700 dark:text-sky-300">
+                    {t("taskDesk.assistantsEyebrow")}
+                </p>
+                <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+                    {t("taskDesk.assistantsTitle")}
+                </h2>
+                <p className="mt-3 text-sm leading-6 text-gray-500 dark:text-gray-400">
+                    {t("taskDesk.assistantsIntro")}
+                </p>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
                 <Input
                     className="min-w-0 flex-1 basis-48"
@@ -265,14 +292,21 @@ export default function AssistantDirectory({
                     </button>
                 )}
             </div>
-            {!visible.length && !directory.isLoading && !directory.error && (
-                <p
-                    role="status"
-                    className="py-6 text-sm text-gray-600 dark:text-gray-400"
-                >
-                    {t("assistantDirectory.noMatches")}
-                </p>
-            )}
+            {!visible.length &&
+                !(
+                    grouped &&
+                    (directory.data?.groups?.team ||
+                        directory.data?.groups?.public)
+                ) &&
+                !directory.isLoading &&
+                !directory.error && (
+                    <p
+                        role="status"
+                        className="py-6 text-sm text-gray-600 dark:text-gray-400"
+                    >
+                        {t("assistantDirectory.noMatches")}
+                    </p>
+                )}
             <nav
                 aria-label={t("colleagues.team")}
                 data-layout={layout}
@@ -302,31 +336,37 @@ export default function AssistantDirectory({
                                         : sort === "unread",
                             })
                         }
-                        onSelect={onSelect}
+                        onSelect={select}
                     />
                 ) : (
                     visible.map(({ assistant, unread }) => (
                         <button
                             type="button"
                             key={assistant.id}
-                            onClick={() => onSelect(assistant)}
-                            className={`flex min-h-12 min-w-0 gap-4 border border-gray-200 bg-white text-gray-900 transition-colors hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:hover:bg-gray-800 ${layout === "large" ? "flex-col items-center rounded-3xl px-5 py-8 text-center" : "flex-col items-start rounded-2xl p-4 text-start"}`}
+                            onClick={() => select(assistant)}
+                            className={`flex min-h-12 min-w-0 gap-4 border border-gray-200 bg-white text-gray-900 transition-colors hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:hover:bg-gray-800 ${layout === "large" ? "flex-col items-start rounded-3xl px-6 py-7 text-start" : "flex-col items-start rounded-2xl p-4 text-start"}`}
                         >
                             <ColleagueAvatar
                                 entityId={assistant.id}
                                 variant={getEntityWispVariant(assistant)}
-                                className={`shrink-0 ${layout === "large" ? "h-24 w-24" : "h-12 w-12"}`}
+                                className={`shrink-0 ${layout === "large" ? "h-20 w-20" : "h-12 w-12"}`}
                             />
                             <div className="min-w-0 flex-1">
                                 <p className="break-words font-medium">
                                     {assistant.name}
                                 </p>
                                 <p className="mt-1 line-clamp-2 break-words text-sm text-gray-600 dark:text-gray-400">
-                                    {assistant.description ||
-                                        t("colleagues.ready")}
+                                    {assistant.kind === "personal"
+                                        ? t("taskDesk.yourAssistant")
+                                        : assistant.description ||
+                                          t("colleagues.ready")}
                                 </p>
                                 <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                                    {t(`colleagues.${assistant.status}`)}
+                                    {t(
+                                        `colleagues.${assistant.status || "active"}`,
+                                    )}
+                                    {assistant.kind !== "personal" &&
+                                        ` · ${assistant.id.slice(-4)}`}
                                     {assistant.visibility === "public"
                                         ? ` · ${t("assistantDirectory.public")}`
                                         : assistant.isOwner === false &&
@@ -358,47 +398,64 @@ export default function AssistantDirectory({
                     })}
                 </p>
             )}
-            {remote && (
-                <div
-                    className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-300"
-                    aria-live="polite"
-                >
-                    <span>
-                        {directory.isLoading
-                            ? t("assistantDirectory.loading")
-                            : directory.error
-                              ? t("colleagues.error")
-                              : t("assistantDirectory.range", {
-                                    from: total ? offset + 1 : 0,
-                                    to: Math.min(
-                                        offset + entries.length,
+            {remote &&
+                (total > 0 || directory.isLoading || directory.error) && (
+                    <div
+                        className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-300"
+                        aria-live="polite"
+                    >
+                        <span>
+                            {directory.isLoading
+                                ? t("assistantDirectory.loading")
+                                : directory.error
+                                  ? t("colleagues.error")
+                                  : t("assistantDirectory.range", {
+                                        from: total ? offset + 1 : 0,
+                                        to: Math.min(
+                                            offset + entries.length,
+                                            total,
+                                        ),
                                         total,
-                                    ),
-                                    total,
-                                })}
-                    </span>
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            className="min-h-10 rounded-md border border-gray-300 px-3 disabled:opacity-40 dark:border-gray-600"
-                            disabled={!offset || directory.isFetching}
-                            onClick={() => setOffset(Math.max(0, offset - 50))}
-                        >
-                            {t("assistantDirectory.previous")}
-                        </button>
-                        <button
-                            type="button"
-                            className="min-h-10 rounded-md border border-gray-300 px-3 disabled:opacity-40 dark:border-gray-600"
-                            disabled={
-                                directory.data?.nextOffset == null ||
-                                directory.isFetching
-                            }
-                            onClick={() => setOffset(directory.data.nextOffset)}
-                        >
-                            {t("assistantDirectory.next")}
-                        </button>
+                                    })}
+                        </span>
+                        <div className="flex gap-2">
+                            <button
+                                type="button"
+                                className="min-h-10 rounded-md border border-gray-300 px-3 disabled:opacity-40 dark:border-gray-600"
+                                disabled={!offset || directory.isFetching}
+                                onClick={() =>
+                                    setOffset(Math.max(0, offset - 50))
+                                }
+                            >
+                                {t("assistantDirectory.previous")}
+                            </button>
+                            <button
+                                type="button"
+                                className="min-h-10 rounded-md border border-gray-300 px-3 disabled:opacity-40 dark:border-gray-600"
+                                disabled={
+                                    directory.data?.nextOffset == null ||
+                                    directory.isFetching
+                                }
+                                onClick={() =>
+                                    setOffset(directory.data.nextOffset)
+                                }
+                            >
+                                {t("assistantDirectory.next")}
+                            </button>
+                        </div>
                     </div>
-                </div>
+                )}
+            {grouped && !controls.query.trim() && (
+                <AssistantBrowseGroups
+                    key={serverSort + controls.descending}
+                    counts={directory.data?.groups}
+                    options={{
+                        recentIds,
+                        sort: serverSort,
+                        descending: controls.descending,
+                    }}
+                    onSelect={select}
+                />
             )}
         </div>
     );

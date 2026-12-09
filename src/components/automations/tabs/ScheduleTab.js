@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import classNames from "../../../../app/utils/class-names";
 import SchedulePresetChips from "../SchedulePresetChips";
 import ScheduleSummary from "../ScheduleSummary";
+import { dateTimeInZone, dateTimeFromZone } from "../../../utils/zonedDateTime";
 import {
     CUSTOM_PRESET_ID,
     applyPreset,
@@ -136,6 +137,26 @@ export default function ScheduleTab({
                 </Card>
             )}
 
+            {form.schedule.frequency === "once" && (
+                <label className="block space-y-2 text-sm">
+                    <span>{t("taskComposer.at")}</span>
+                    <Input
+                        type="datetime-local"
+                        dir="ltr"
+                        disabled={readOnly}
+                        value={dateTimeInZone(
+                            form.schedule.runAt,
+                            form.timezone,
+                        )}
+                        onChange={(e) =>
+                            onScheduleField(
+                                "runAt",
+                                dateTimeFromZone(e.target.value, form.timezone),
+                            )
+                        }
+                    />
+                </label>
+            )}
             <Card>
                 <CardHeader className="p-4 pb-2">
                     <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
@@ -184,6 +205,9 @@ export default function ScheduleTab({
                                     }
                                     className="flex h-10 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-800"
                                 >
+                                    <option value="once">
+                                        {t("taskComposer.once")}
+                                    </option>
                                     <option value="manual">
                                         {t("Manual only")}
                                     </option>

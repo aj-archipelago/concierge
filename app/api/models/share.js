@@ -59,6 +59,7 @@ const shareSchema = new mongoose.Schema(
 
 shareSchema.index({ entityType: 1, entityId: 1 }, { unique: true });
 shareSchema.index({ "recipients.userId": 1 });
+shareSchema.index({ updatedAt: -1 });
 
 const Share = mongoose.models?.Share || mongoose.model("Share", shareSchema);
 

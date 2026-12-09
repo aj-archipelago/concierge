@@ -10,6 +10,7 @@ import {
 import { uploadBufferToMediaService } from "../../../utils/media-service-utils.js";
 import { createArticleStorageTarget } from "../../../../../src/utils/storageTargets.js";
 
+import { htmlPreviewHeaders } from "../../../utils/html-preview";
 export const dynamic = "force-dynamic";
 
 function deriveFilename(article) {
@@ -19,7 +20,7 @@ function deriveFilename(article) {
     return parts[parts.length - 1] || "article.html";
 }
 
-export async function GET(_req, { params }) {
+export async function GET(req, { params }) {
     params = await params;
     try {
         const user = await getCurrentUser(false);
@@ -40,10 +41,13 @@ export async function GET(_req, { params }) {
         }
 
         return new Response(result.html, {
-            headers: {
-                "Content-Type": "text/html; charset=utf-8",
-                "Cache-Control": "no-store",
-            },
+            headers:
+                req?.url && new URL(req.url).searchParams.get("preview") === "1"
+                    ? htmlPreviewHeaders()
+                    : {
+                          "Content-Type": "text/html; charset=utf-8",
+                          "Cache-Control": "no-store",
+                      },
         });
     } catch (error) {
         return handleError(error);

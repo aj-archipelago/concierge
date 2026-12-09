@@ -148,3 +148,17 @@ it("shows the recorded stage, with unanswered questions taking precedence", () =
         ),
     ).toBe("Approve the final artwork?");
 });
+
+it("shows the saved result after the foreground chat ends", () => {
+    expect(
+        teamCurrentWork(
+            {
+                ...root,
+                taskStatus: "completed",
+                state: "completed",
+                resultSummary: "Two locations verified.",
+            },
+            (key) => key,
+        ),
+    ).toBe("Two locations verified.");
+});

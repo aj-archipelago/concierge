@@ -1,5 +1,10 @@
 /** @jest-environment node */
 import jwt from "jsonwebtoken";
+import {
+    listMediaFiles,
+    uploadBufferToMediaService,
+} from "../media-service-utils.js";
+import { createAppletSharedStorageTarget } from "../../../../src/utils/storageTargets.js";
 import { generateKeyPairSync } from "node:crypto";
 import { signStorageGrant, withStoragePrincipal } from "../storage-grants.mjs";
 import { authorizedMediaFetch } from "../cfh-client.mjs";
@@ -19,7 +24,7 @@ jest.mock("../../models/workspace.js", () => ({
 }));
 jest.mock("../../models/applet.js", () => ({
     __esModule: true,
-    default: { findById: jest.fn() },
+    default: { findById: jest.fn(), find: jest.fn() },
 }));
 jest.mock("../../applet/access.js", () => ({
     validateAppletAccess: jest.fn(async () => ({ status: 403 })),
@@ -67,6 +72,9 @@ beforeEach(() => {
     Workspace.findOne.mockReturnValue({ select: async () => null });
     Applet.findById.mockReturnValue({
         select: () => ({ lean: async () => null }),
+    });
+    Applet.find.mockReturnValue({
+        select: () => ({ lean: async () => [] }),
     });
     global.fetch = jest.fn(async () => Response.json({ ok: true }));
 });
@@ -272,4 +280,263 @@ test("material ACL grants viewer reads, author writes, and denies revoked or arc
         materialsContext: `applet-shared:${appletId}`,
         limit: 1,
     });
+});
+
+test.each([true, false])(
+    "materials listing signs the assistant scope for an authorized reader (editable=%s)",
+    async (editable) => {
+        const appletId = "08ac4b3a610edba0f676bdae";
+        listColleagues.mockResolvedValue([
+            {
+                id: "specialist",
+                editable,
+                materialsContext: `applet-shared:${appletId}`,
+            },
+        ]);
+        const files = [{ blobPath: "applet-shared/skills/review/SKILL.md" }];
+        global.fetch.mockResolvedValue(Response.json({ files }));
+        await expect(
+            withStoragePrincipal(user, () =>
+                listMediaFiles({
+                    storageTarget: createAppletSharedStorageTarget(appletId),
+                    throwOnError: true,
+                }),
+            ),
+        ).resolves.toEqual(files);
+        const [url, options] = global.fetch.mock.calls[0];
+        expect(url.searchParams.get("userId")).toBeNull();
+        expect(url.searchParams.get("contextId")).toBe(
+            `applet-shared:${appletId}`,
+        );
+        const claims = decode(options.headers.get("x-cfh-grant"));
+        expect(claims.sub).toBe("alice");
+        expect(claims.targets).toEqual([
+            {
+                owner: `applet-shared:${appletId}`,
+                prefix: "applet-shared/",
+                actions: ["list"],
+            },
+        ]);
+    },
+);
+
+test("materials listing denies an inaccessible assistant before reaching storage", async () => {
+    await expect(
+        withStoragePrincipal(user, () =>
+            listMediaFiles({
+                storageTarget: createAppletSharedStorageTarget(
+                    "08ac4b3a610edba0f676bdae",
+                ),
+                throwOnError: true,
+            }),
+        ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(listColleagues).toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test("Cortex fetch reuses the authenticated request reader without trusting body identity", async () => {
+    const { cortexGrantFetch } = await import("../cortex-grants.mjs");
+    const readColleague = jest.fn(async () => ({ id: "personal" }));
+    await cortexGrantFetch(
+        "https://cortex.invalid/graphql",
+        {
+            method: "POST",
+            body: JSON.stringify({
+                variables: { entityId: "personal", userId: "bob" },
+            }),
+        },
+        { principal: user, readColleague },
+    );
+    expect(readColleague).toHaveBeenCalledWith("personal");
+    expect(requireColleague).not.toHaveBeenCalled();
+    const claims = decode(
+        global.fetch.mock.calls[0][1].headers.get("x-cfh-grant"),
+    );
+    expect(claims.sub).toBe("alice");
+    expect(claims.targets.every((target) => target.owner === "alice")).toBe(
+        true,
+    );
+});
+
+test("Cortex request reader denial cannot mint a grant", async () => {
+    const { cortexGrantFetch } = await import("../cortex-grants.mjs");
+    await expect(
+        cortexGrantFetch(
+            "https://cortex.invalid/graphql",
+            { body: JSON.stringify({ variables: { entityId: "foreign" } }) },
+            {
+                principal: user,
+                readColleague: async () => {
+                    throw Object.assign(new Error("Denied"), { status: 403 });
+                },
+            },
+        ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test("attached applet agentContext with distinct ObjectId signs agent.chat and ManageAgentContext scopes", async () => {
+    const { validateAppletAccess } = require("../../applet/access.js");
+    const { resolveShareAccess } = require("../shareAccess.js");
+    const appletDocId = "6b0ac4d75c8d9d686537a031";
+    const contextId = "6b0ac4d65c8d9d686537a029";
+    const attachedContext = `applet-shared:${contextId}`;
+    Applet.find.mockReturnValue({
+        select: () => ({
+            lean: async () => [{ _id: appletDocId, owner: user._id }],
+        }),
+    });
+    validateAppletAccess.mockResolvedValueOnce(null);
+
+    const claims = decode(
+        await grantForCortexRun(user, {
+            agentContext: attachedContext,
+            fileAccessPlan: [
+                { kind: "user-global", userContextId: "alice", write: true },
+            ],
+        }),
+    );
+    expect(Applet.find).toHaveBeenCalledWith({
+        agentContext: attachedContext,
+    });
+    expect(validateAppletAccess).toHaveBeenCalledWith(appletDocId, user);
+    expect(claims.targets).toEqual(
+        expect.arrayContaining([
+            {
+                owner: attachedContext,
+                prefix: "applet-shared/",
+                actions: ["read", "list"],
+            },
+        ]),
+    );
+
+    validateAppletAccess.mockResolvedValueOnce(null);
+    global.fetch.mockResolvedValueOnce(Response.json({ files: [] }));
+    await expect(
+        withStoragePrincipal(user, () =>
+            listMediaFiles({
+                storageTarget: createAppletSharedStorageTarget(contextId),
+                throwOnError: true,
+            }),
+        ),
+    ).resolves.toEqual([]);
+
+    resolveShareAccess.mockResolvedValueOnce({
+        isOwner: true,
+        canAccess: true,
+        role: "owner",
+    });
+    await expect(
+        resolveAuthorizedMediaRouting({
+            user,
+            action: "upload",
+            routingInput: { appletId: contextId, fileScope: "applet-shared" },
+        }),
+    ).resolves.toMatchObject({
+        routingParams: {
+            contextId: attachedContext,
+            appletId: contextId,
+            fileScope: "applet-shared",
+        },
+    });
+
+    resolveShareAccess.mockResolvedValueOnce({
+        isOwner: false,
+        canAccess: true,
+        role: "viewer",
+    });
+    await expect(
+        resolveAuthorizedMediaRouting({
+            user,
+            action: "upload",
+            routingInput: { appletId: contextId, fileScope: "applet-shared" },
+        }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+        resolveAuthorizedMediaRouting({
+            user: { ...user, role: "admin" },
+            action: "upload",
+            routingInput: { appletId: contextId, fileScope: "applet-shared" },
+        }),
+    ).resolves.toMatchObject({
+        routingParams: { contextId: attachedContext },
+    });
+
+    const secondAppletId = "6b0ac4d75c8d9d686537a099";
+    Applet.find.mockReturnValueOnce({
+        select: () => ({
+            lean: async () => [
+                { _id: appletDocId, owner: "other-user" },
+                { _id: secondAppletId, owner: user._id },
+            ],
+        }),
+    });
+    validateAppletAccess
+        .mockResolvedValueOnce({ status: 403 })
+        .mockResolvedValueOnce(null);
+    await expect(
+        resolveAuthorizedMediaRouting({
+            user,
+            action: "read",
+            routingInput: { appletId: contextId, fileScope: "applet-shared" },
+        }),
+    ).resolves.toMatchObject({
+        routingParams: { contextId: attachedContext },
+    });
+});
+
+test("multipart upload for applet-shared target sends matching fileScope and signed grant prefix", async () => {
+    const { resolveShareAccess } = require("../shareAccess.js");
+    const appletDocId = "6b0b34f4847537d3d594d6e2";
+    const contextId = "6b0b34f4847537d3d594d6de";
+    const attachedContext = `applet-shared:${contextId}`;
+    Applet.find.mockReturnValue({
+        select: () => ({
+            lean: async () => [{ _id: appletDocId, owner: user._id }],
+        }),
+    });
+    resolveShareAccess.mockResolvedValueOnce({
+        isOwner: true,
+        canAccess: true,
+        role: "owner",
+    });
+    global.fetch.mockResolvedValueOnce(
+        Response.json({
+            url: "https://storage.invalid/applet-shared/canary.md",
+            blobPath: "applet-shared/canary.md",
+        }),
+    );
+
+    const result = await withStoragePrincipal(user, () =>
+        uploadBufferToMediaService(
+            Buffer.from("canary sample payload", "utf8"),
+            {
+                filename: "canary.md",
+                mimeType: "text/markdown",
+                hash: "test-hash",
+            },
+            {
+                storageTarget: createAppletSharedStorageTarget(contextId),
+                subPath: null,
+            },
+        ),
+    );
+
+    expect(result).toMatchObject({
+        success: true,
+        data: { blobPath: "applet-shared/canary.md" },
+    });
+    const [, options] = global.fetch.mock.calls[0];
+    expect(options.body.get("fileScope")).toBe("applet-shared");
+    expect(options.body.get("appletId")).toBe(contextId);
+    expect(options.body.get("contextId")).toBe(attachedContext);
+    expect(decode(options.headers.get("x-cfh-grant")).targets).toEqual([
+        {
+            owner: attachedContext,
+            prefix: "applet-shared/",
+            actions: ["upload"],
+        },
+    ]);
 });

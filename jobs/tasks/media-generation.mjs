@@ -1,3 +1,4 @@
+import { checkVideoReference } from "./video-reference-probe.mjs";
 import {
     getInputRequirementRange,
     hasSatisfiedPromptlessInputMode,
@@ -26,11 +27,7 @@ import {
     getGeneratedMediaFilename,
     getGeneratedMediaTaskSuffix,
 } from "../../src/utils/mediaGeneratedFilename.js";
-import {
-    formatDbErrorForLog,
-    getDbRetryDelayMs,
-} from "../../app/api/utils/db-retry.mjs";
-import { redactSensitiveText } from "../../app/api/utils/log-redaction.mjs";
+import { getDbRetryDelayMs } from "../../app/api/utils/db-retry.mjs";
 import mime from "mime-types";
 import { getMediaGenerationOutputs } from "../../src/utils/mediaGenerationOutputs.js";
 
@@ -132,25 +129,6 @@ const GRAPHQL_SUBMIT_MAX_ATTEMPTS = 3;
 const GRAPHQL_SUBMIT_RETRY_DELAY_MS = 1500;
 const MAX_INPUT_IMAGE_REFERENCES = 30;
 const MAX_INPUT_VIDEO_REFERENCES = 10;
-
-function getGraphqlSubmitErrorDetails(error) {
-    const details =
-        error?.networkError?.result?.errors ||
-        error?.cause?.result?.errors ||
-        error?.graphQLErrors ||
-        error?.protocolErrors ||
-        error?.clientErrors;
-
-    if (!details || (Array.isArray(details) && details.length === 0)) {
-        return undefined;
-    }
-
-    try {
-        return redactSensitiveText(JSON.stringify(details)).slice(0, 4000);
-    } catch {
-        return redactSensitiveText(String(details)).slice(0, 4000);
-    }
-}
 
 const ALLOWED_BLOB_DOMAINS = [
     "blob.core.windows.net",
@@ -313,11 +291,9 @@ async function fetchShortLivedUrl({ blobPath, hash, contextId } = {}) {
             const response = await authorizedMediaFetch(url.toString());
             if (!response.ok) {
                 if (!attempt.hash || attempts.length === 1) {
-                    const errorText = await response.text().catch(() => "");
                     console.warn(
                         "[MediaGenerationHandler] Short-lived URL fetch failed:",
                         response.status,
-                        errorText,
                     );
                 }
                 continue;
@@ -338,8 +314,7 @@ async function fetchShortLivedUrl({ blobPath, hash, contextId } = {}) {
         return null;
     } catch (error) {
         console.warn(
-            "[MediaGenerationHandler] Failed to fetch short-lived URL:",
-            error?.message || error,
+            "[MediaGenerationHandler] Failed to fetch short-lived URL",
         );
         return null;
     }
@@ -361,8 +336,7 @@ async function fetchModelMetadata(client) {
         return _metadataCache;
     } catch (e) {
         console.warn(
-            "[MediaGenerationHandler] Failed to fetch model metadata, using hardcoded config:",
-            e.message,
+            "[MediaGenerationHandler] Failed to fetch model metadata, using hardcoded config",
         );
         return null;
     }
@@ -384,7 +358,7 @@ function normalizeInputImageReference(inputImage) {
     };
 }
 
-async function refreshInputImageUrl(inputImage, contextId, preferGcs = false) {
+async function resolveInputMediaUrls(inputImage, contextId) {
     const {
         url,
         blobPath: providedBlobPath,
@@ -392,24 +366,24 @@ async function refreshInputImageUrl(inputImage, contextId, preferGcs = false) {
     } = normalizeInputImageReference(inputImage);
 
     if (!url || !contextId) {
-        return url;
+        return { url };
     }
 
     if (!providedBlobPath && !providedHash) {
         try {
             const parsedUrl = new URL(url);
             if (!isAllowedBlobDomain(parsedUrl.hostname)) {
-                return url;
+                return { url };
             }
         } catch {
-            return url;
+            return { url };
         }
     }
 
     const blobPath = providedBlobPath || extractBlobPathFromUrl(url);
     const hash = providedHash || extractHashFromBlobUrl(url);
     if (!blobPath && !hash) {
-        return url;
+        return { url };
     }
 
     try {
@@ -419,18 +393,20 @@ async function refreshInputImageUrl(inputImage, contextId, preferGcs = false) {
             contextId,
         });
         if (!refreshed) {
-            return url;
+            return { url };
         }
-        return preferGcs
-            ? refreshed.gcs || refreshed.url || url
-            : refreshed.url || refreshed.gcs || url;
+        return refreshed;
     } catch (error) {
         console.warn(
-            "[MediaGenerationHandler] Failed to refresh input image URL:",
-            error?.message || error,
+            "[MediaGenerationHandler] Failed to refresh input image URL",
         );
-        return url;
+        return { url };
     }
+}
+
+async function refreshInputImageUrl(inputImage, contextId, preferGcs = false) {
+    const { url, gcs } = await resolveInputMediaUrls(inputImage, contextId);
+    return preferGcs ? gcs || url : url || gcs;
 }
 
 async function refreshInputImageUrls(inputImages, userId, preferGcs = false) {
@@ -456,41 +432,16 @@ async function refreshInputImageUrls(inputImages, userId, preferGcs = false) {
         );
     } catch (error) {
         console.warn(
-            "[MediaGenerationHandler] Failed to load user context for input image refresh:",
-            error?.message || error,
+            "[MediaGenerationHandler] Failed to load user context for input image refresh",
         );
         return fallbackUrls;
     }
 }
 
-async function refreshInputVideoUrls(inputVideos, userId, preferGcs = false) {
-    const fallbackUrls = (inputVideos || [])
-        .map((inputVideo) => normalizeInputImageReference(inputVideo).url)
-        .filter(Boolean);
-
-    if (!inputVideos?.length || !userId) {
-        return fallbackUrls;
-    }
-
-    try {
-        await initializeUserModel();
-        const user = await User.findById(userId).select("contextId").lean();
-        if (!user?.contextId) {
-            return fallbackUrls;
-        }
-
-        return Promise.all(
-            inputVideos.map((inputVideo) =>
-                refreshInputImageUrl(inputVideo, user.contextId, preferGcs),
-            ),
-        );
-    } catch (error) {
-        console.warn(
-            "[MediaGenerationHandler] Failed to load user context for input video refresh:",
-            error?.message || error,
-        );
-        return fallbackUrls;
-    }
+async function refreshInputVideoUrls(inputVideos, contextId) {
+    return Promise.all(
+        inputVideos.map((video) => resolveInputMediaUrls(video, contextId)),
+    );
 }
 
 async function refreshInputAudioUrls(inputAudio, userId) {
@@ -516,8 +467,7 @@ async function refreshInputAudioUrls(inputAudio, userId) {
         );
     } catch (error) {
         console.warn(
-            "[MediaGenerationHandler] Failed to load user context for input audio refresh:",
-            error?.message || error,
+            "[MediaGenerationHandler] Failed to load user context for input audio refresh",
         );
         return fallbackUrls;
     }
@@ -699,11 +649,29 @@ class MediaGenerationHandler extends BaseTask {
             throw error;
         }
 
-        const refreshedInputVideos = await refreshInputVideoUrls(
+        const videoSources = await refreshInputVideoUrls(
             inputVideos,
-            userId,
-            preferGcs,
+            owner.contextId,
         );
+        const refreshedInputVideos = videoSources.map(({ url, gcs }) =>
+            preferGcs ? gcs || url : url || gcs,
+        );
+        if (
+            videoSources.length &&
+            (modelName === "replicate-runway-aleph-2" ||
+                modelName.startsWith("veo-"))
+        ) {
+            try {
+                await checkVideoReference(modelName, videoSources[0].url);
+            } catch (error) {
+                await this.updateMediaItemOnError(
+                    metadata,
+                    error,
+                    "VALIDATION_ERROR",
+                );
+                throw error;
+            }
+        }
         const audioRequirement =
             modelMeta?.mediaDefaults?.inputAudio ??
             sanitizedSettings?.models?.[modelName]?.inputAudio;
@@ -749,11 +717,7 @@ class MediaGenerationHandler extends BaseTask {
         console.log("[MediaGenerationHandler] Submitting media_generate", {
             model: modelName,
             outputType,
-            variableKeys: Object.entries(variables)
-                .filter(([, value]) => value !== undefined && value !== "")
-                .map(([key]) => key),
             inputImagesCount: refreshedInputImages.length,
-            inputImageRoles: refreshedInputImageRoles.filter(Boolean),
             inputVideosCount: refreshedInputVideos.length,
             hasInputAudio: Boolean(refreshedInputAudioUrls[0]),
             promptChars: prompt?.length || 0,
@@ -774,10 +738,6 @@ class MediaGenerationHandler extends BaseTask {
                 data = result.data;
 
                 if (result.errors) {
-                    console.debug(
-                        `[MediaGenerationHandler] GraphQL errors encountered`,
-                        result.errors,
-                    );
                     const error = new Error(
                         `GraphQL errors: ${JSON.stringify(result.errors)}`,
                     );
@@ -798,15 +758,9 @@ class MediaGenerationHandler extends BaseTask {
                     attempt,
                     maxAttempts: GRAPHQL_SUBMIT_MAX_ATTEMPTS,
                     retryable,
-                    errorMessage: error?.message || error?.toString(),
-                    errorStack: error?.stack,
-                    errorCode: error?.code,
-                    errorName: error?.name,
-                    graphqlErrors: getGraphqlSubmitErrorDetails(error),
                     model: modelName,
-                    prompt: prompt?.substring(0, 100),
+                    taskId: metadata.taskId,
                     inputImagesCount: refreshedInputImages.length,
-                    metadata: JSON.stringify(metadata).substring(0, 500),
                 });
 
                 if (retryable) {
@@ -889,14 +843,12 @@ class MediaGenerationHandler extends BaseTask {
             }
         } catch (updateError) {
             console.error(
-                "Error updating/creating media item with error status:",
-                updateError,
+                "Error updating/creating media item with error status",
             );
         }
     }
 
     async updateMediaItemOnError(metadata, error, errorCode) {
-        console.log("Updating media item with error status:", metadata);
         const userId = metadata.userId;
         if (!userId) {
             return;
@@ -904,11 +856,10 @@ class MediaGenerationHandler extends BaseTask {
 
         const errorMessage =
             error?.message || error?.toString() || "Media generation failed";
-        console.log(
-            "Updating media item with error status:",
+        console.warn("[MediaGenerationHandler] Media generation failed", {
+            taskId: metadata.taskId,
             errorCode,
-            errorMessage,
-        );
+        });
         await this.updateOrCreateMediaItemWithError(
             userId,
             metadata,
@@ -937,7 +888,7 @@ class MediaGenerationHandler extends BaseTask {
             ) {
                 console.error(
                     "[MediaGenerationHandler] No media URLs in completion data — result was likely lost in transit",
-                    { model: metadata.model, prompt: metadata.prompt },
+                    { taskId, model: metadata.model },
                 );
                 return {
                     error: "Media generation completed but no media data was received. Please try again.",
@@ -970,10 +921,10 @@ class MediaGenerationHandler extends BaseTask {
             }),
         };
 
-        console.log(
-            "[MediaGenerationHandler] Returning completion result with hash:",
-            result,
-        );
+        console.log("[MediaGenerationHandler] Media generation completed", {
+            taskId,
+            model: metadata.model,
+        });
 
         return result;
     }
@@ -1008,7 +959,7 @@ class MediaGenerationHandler extends BaseTask {
                     }
                 }
             } catch (parseError) {
-                console.error("Error parsing Veo error:", parseError);
+                console.error("Error parsing Veo error");
                 // Fall back to the original error message
             }
         }
@@ -1043,7 +994,7 @@ class MediaGenerationHandler extends BaseTask {
                 "Task was cancelled",
             );
         } catch (error) {
-            console.error("Error updating MediaItem on cancellation:", error);
+            console.error("Error updating MediaItem on cancellation");
             // Don't throw - cancellation should succeed even if MediaItem update fails
         }
     }
@@ -1102,10 +1053,6 @@ class MediaGenerationHandler extends BaseTask {
                     await this.getUploadRoutingParams(metadata);
 
                 try {
-                    console.log(
-                        "[MediaGenerationHandler] Uploading media to cloud with routing params:",
-                        routingParams,
-                    );
                     cloudUrls = await this.uploadMediaToCloud(
                         mediaUrl,
                         routingParams,
@@ -1118,12 +1065,8 @@ class MediaGenerationHandler extends BaseTask {
                         metadata.outputFolder,
                         process.env.CORTEX_MEDIA_API_URL,
                     );
-                    console.log(
-                        "[MediaGenerationHandler] Upload completed, cloudUrls:",
-                        cloudUrls,
-                    );
                 } catch (error) {
-                    console.error("Failed to upload media to cloud:", error);
+                    console.error("Failed to upload media to cloud");
                 }
             }
 
@@ -1144,14 +1087,9 @@ class MediaGenerationHandler extends BaseTask {
                 ...(cloudUrls?.blobPath && { blobPath: cloudUrls.blobPath }),
             };
 
-            console.log(
-                "[MediaGenerationHandler] Processed media data:",
-                processedData,
-            );
-
             return processedData;
         } catch (error) {
-            console.error("Error processing media data:", error);
+            console.error("Error processing media data");
             return dataObject;
         }
     }
@@ -1200,8 +1138,7 @@ class MediaGenerationHandler extends BaseTask {
             });
         } catch (error) {
             console.error(
-                "Error getting user storage routing for media upload:",
-                error,
+                "Error getting user storage routing for media upload",
             );
             return {};
         }
@@ -1213,35 +1150,30 @@ class MediaGenerationHandler extends BaseTask {
         prompt = null,
         filenameSuffix = "",
     ) {
-        try {
-            if (!process.env.CORTEX_MEDIA_API_URL) {
-                throw new Error(
-                    "CORTEX_MEDIA_API_URL environment variable is not set",
-                );
-            }
+        if (!process.env.CORTEX_MEDIA_API_URL) {
+            throw new Error(
+                "CORTEX_MEDIA_API_URL environment variable is not set",
+            );
+        }
 
-            const serverUrl = process.env.CORTEX_MEDIA_API_URL;
+        const serverUrl = process.env.CORTEX_MEDIA_API_URL;
 
-            if (mediaUrl.startsWith("data:")) {
-                return await this.uploadBase64Data(
-                    mediaUrl,
-                    serverUrl,
-                    routingParams,
-                    prompt,
-                    filenameSuffix,
-                );
-            } else {
-                return await this.uploadRegularUrl(
-                    mediaUrl,
-                    serverUrl,
-                    routingParams,
-                    prompt,
-                    filenameSuffix,
-                );
-            }
-        } catch (error) {
-            console.error("Error uploading media to cloud:", error);
-            throw error;
+        if (mediaUrl.startsWith("data:")) {
+            return await this.uploadBase64Data(
+                mediaUrl,
+                serverUrl,
+                routingParams,
+                prompt,
+                filenameSuffix,
+            );
+        } else {
+            return await this.uploadRegularUrl(
+                mediaUrl,
+                serverUrl,
+                routingParams,
+                prompt,
+                filenameSuffix,
+            );
         }
     }
 
@@ -1277,10 +1209,7 @@ class MediaGenerationHandler extends BaseTask {
         });
 
         if (!response.ok) {
-            const errorBody = await response.text();
-            throw new Error(
-                `Move generated media failed: ${response.statusText}. Response body: ${errorBody}`,
-            );
+            throw new Error(`Move generated media failed: ${response.status}`);
         }
 
         const data = await response.json();
@@ -1312,11 +1241,6 @@ class MediaGenerationHandler extends BaseTask {
         const buffer = Buffer.from(arrayBuffer);
         const hash = this.computeHash(buffer);
 
-        console.log(
-            "[MediaGenerationHandler] Computed hash for base64 data:",
-            hash,
-        );
-
         const formData = new FormData();
         const mimeType = mediaUrl.split(";")[0].split(":")[1];
         const extension = mimeType.split("/")[1] || "bin";
@@ -1346,13 +1270,7 @@ class MediaGenerationHandler extends BaseTask {
         );
 
         if (!uploadResponse.ok) {
-            const errorBody = await uploadResponse.text();
-            console.error(
-                `Upload failed with status ${uploadResponse.status}: ${errorBody}`,
-            );
-            throw new Error(
-                `Upload failed: ${uploadResponse.statusText}. Response body: ${errorBody}`,
-            );
+            throw new Error(`Upload failed: ${uploadResponse.status}`);
         }
 
         const data = await uploadResponse.json();
@@ -1404,10 +1322,7 @@ class MediaGenerationHandler extends BaseTask {
         );
 
         if (!uploadResponse.ok) {
-            const errorBody = await uploadResponse.text();
-            throw new Error(
-                `Upload failed: ${uploadResponse.statusText}. Response body: ${errorBody}`,
-            );
+            throw new Error(`Upload failed: ${uploadResponse.status}`);
         }
 
         const data = await uploadResponse.json();
@@ -1443,11 +1358,6 @@ class MediaGenerationHandler extends BaseTask {
             getExtensionFromContentType(contentType) ||
             "mp4";
 
-        console.log(
-            "[MediaGenerationHandler] Computed hash for URL media:",
-            hash,
-        );
-
         // Now upload via the API
         const url = new URL(serverUrl);
         url.searchParams.set("fetch", mediaUrl);
@@ -1476,9 +1386,8 @@ class MediaGenerationHandler extends BaseTask {
         });
 
         if (!response.ok) {
-            const errorBody = await response.text();
             console.warn(
-                `[MediaGenerationHandler] Remote fetch upload failed, falling back to multipart upload: ${response.status} ${errorBody}`,
+                `[MediaGenerationHandler] Remote fetch upload failed, falling back to multipart upload: ${response.status}`,
             );
             return this.uploadBufferData(
                 buffer,
@@ -1505,11 +1414,6 @@ class MediaGenerationHandler extends BaseTask {
         // Handle nested body structure from some API responses
         const responseData = data.body || data;
 
-        console.log(
-            "[MediaGenerationHandler] Validating cloud URLs from response:",
-            JSON.stringify(responseData),
-        );
-
         const azureUrl = responseData.url;
         const gcsUrl = responseData.gcs || responseData.gcsUrl;
         const hash = responseData.hash;
@@ -1518,13 +1422,6 @@ class MediaGenerationHandler extends BaseTask {
             responseData.name ||
             extractBlobPathFromUrl(azureUrl) ||
             extractBlobPathFromUrl(gcsUrl);
-
-        console.log("[MediaGenerationHandler] Extracted values:", {
-            azureUrl,
-            gcsUrl,
-            hash,
-            blobPath,
-        });
 
         let azureHostname;
         let azurePort;
@@ -1559,25 +1456,17 @@ class MediaGenerationHandler extends BaseTask {
 
         // Require at least one valid URL (Azure OR GCS)
         if (!hasAzureUrl && !hasGcsUrl) {
-            console.error(
-                "[MediaGenerationHandler] Missing storage URLs. Response data:",
-                JSON.stringify(responseData),
-            );
             throw new Error(
                 "Media file upload failed: Missing required storage URLs",
             );
         }
 
-        const result = {
+        return {
             ...(azureUrl && { azureUrl }),
             ...(gcsUrl && { gcsUrl }),
             ...(hash && { hash }),
             ...(blobPath && { blobPath }),
         };
-
-        console.log("[MediaGenerationHandler] Returning cloud URLs:", result);
-
-        return result;
     }
 
     async getInheritedTags(userId, inputImageUrls, inputTags = []) {
@@ -1605,8 +1494,7 @@ class MediaGenerationHandler extends BaseTask {
             return parseMediaPromptTagsResult(data?.media_prompt_tags?.result);
         } catch (error) {
             console.warn(
-                "[MediaGenerationHandler] Failed to auto-tag media prompt:",
-                error?.message || error,
+                "[MediaGenerationHandler] Failed to auto-tag media prompt",
             );
             return [];
         }
@@ -1620,7 +1508,7 @@ class MediaGenerationHandler extends BaseTask {
             } catch (error) {
                 lastError = error;
                 console.warn(
-                    `[MediaGenerationHandler] DB operation attempt ${attempt}/${maxRetries} failed: ${formatDbErrorForLog(error)}`,
+                    `[MediaGenerationHandler] DB operation attempt ${attempt}/${maxRetries} failed`,
                 );
 
                 if (
@@ -1651,8 +1539,7 @@ class MediaGenerationHandler extends BaseTask {
                         }
                     } catch (reconnectError) {
                         console.error(
-                            "[MediaGenerationHandler] Failed to reconnect:",
-                            reconnectError.message,
+                            "[MediaGenerationHandler] Failed to reconnect",
                         );
                     }
                 }
@@ -1718,15 +1605,6 @@ class MediaGenerationHandler extends BaseTask {
                 }),
             };
 
-            console.log(
-                "[MediaGenerationHandler] Updating media item with completed output:",
-                {
-                    userId,
-                    taskId: metadata.taskId,
-                    updateData: coreUpdateData,
-                },
-            );
-
             let mediaItem = await this.retryDbOperation(() =>
                 MediaItem.findOneAndUpdate(
                     { user: userId, taskId: metadata.taskId },
@@ -1752,21 +1630,6 @@ class MediaGenerationHandler extends BaseTask {
                 await this.retryDbOperation(() => mediaItem.save());
             }
 
-            console.log(
-                "[MediaGenerationHandler] Media item output updated:",
-                mediaItem
-                    ? {
-                          _id: mediaItem._id,
-                          hash: mediaItem.hash,
-                          blobPath: mediaItem.blobPath,
-                          tags: mediaItem.tags,
-                          url: mediaItem.url,
-                          azureUrl: mediaItem.azureUrl,
-                          gcsUrl: mediaItem.gcsUrl,
-                      }
-                    : "NOT FOUND",
-            );
-
             // Get inherited tags from input images
             const inputImageUrls = pickInputImageValues(
                 metadata,
@@ -1789,27 +1652,15 @@ class MediaGenerationHandler extends BaseTask {
                 promptTags,
             );
 
-            const taggedMediaItem = await this.retryDbOperation(() =>
+            await this.retryDbOperation(() =>
                 MediaItem.findOneAndUpdate(
                     { user: userId, taskId: metadata.taskId },
                     { tags },
                     { new: true, runValidators: true },
                 ),
             );
-
-            console.log(
-                "[MediaGenerationHandler] Media item tags updated:",
-                taggedMediaItem
-                    ? {
-                          _id: taggedMediaItem._id,
-                          hash: taggedMediaItem.hash,
-                          blobPath: taggedMediaItem.blobPath,
-                          tags: taggedMediaItem.tags,
-                      }
-                    : "NOT FOUND",
-            );
         } catch (error) {
-            console.error("Error updating media item:", error);
+            console.error("Error updating media item");
             throw error;
         }
     }

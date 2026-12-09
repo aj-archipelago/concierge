@@ -41,6 +41,7 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ owner: 1, createdAt: -1 });
+notificationSchema.index({ createdAt: -1, _id: -1 });
 notificationSchema.index({ owner: 1, dismissed: 1, createdAt: -1 });
 notificationSchema.index({ owner: 1, read: 1, dismissed: 1, createdAt: -1 });
 

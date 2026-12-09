@@ -31,6 +31,13 @@ export function getHomeTourSteps({ isEmpty, t }) {
         ),
         placement: "center",
     };
+    const assistants = {
+        id: "assistants",
+        target: null,
+        title: t("homeTour.assistantsTitle"),
+        body: t("homeTour.assistantsBody"),
+        placement: "center",
+    };
 
     if (isEmpty) {
         return [
@@ -43,6 +50,7 @@ export function getHomeTourSteps({ isEmpty, t }) {
                 placement: "top",
                 optional: true,
             },
+            assistants,
             finish,
         ];
     }
@@ -81,6 +89,7 @@ export function getHomeTourSteps({ isEmpty, t }) {
             optional: true,
             requires: "edit",
         },
+        assistants,
         finish,
     ];
 }

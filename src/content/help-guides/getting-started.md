@@ -9,6 +9,8 @@ date: "2026-06-29"
 
 Concierge is your AI-powered assistant for content creation, translation, transcription, and more. Here's how to get up and running quickly.
 
+Concierge automatically completes account setup when you sign in, preserving older upload records. If a temporary service interruption delays setup, Concierge retries before showing the **Retry** button. You can use that button to try again without clearing your files or account settings.
+
 ### Your Home Page
 
 When you log in, you'll land on the **Home** page — a customizable dashboard of the applets and tasks you use most. Use the **⋮ menu** beside **Home** in the app header to enter customize mode, or to replay the guided tour. You can also set one of your applets as Home from the **Applets** page, or ask Concierge to set the current applet as Home after building it. Home renders that applet's editable Draft, so updates to the applet can show on Home without publishing it.

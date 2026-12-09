@@ -10,7 +10,7 @@ test("shares the language, theme and real SDK contract with all widget authors",
         "ConciergeSDK.locale.getLanguage()",
     );
     expect(HOME_WIDGET_FORM_FACTOR_RULES).toContain('html[data-theme="dark"]');
-    expect(HOME_WIDGET_FORM_FACTOR_RULES).toContain("360px");
+    expect(HOME_WIDGET_FORM_FACTOR_RULES).toContain("280px");
     expect(HOME_WIDGET_FORM_FACTOR_RULES).toContain("560px");
     expect(HOME_WIDGET_IMAGERY_RULES).toContain(
         "ConciergeSDK.media.ensureImage",

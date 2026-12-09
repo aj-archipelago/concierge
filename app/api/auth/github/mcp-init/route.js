@@ -1,3 +1,4 @@
+import { requireConnectorEnabled } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import {
@@ -42,6 +43,7 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        const providerConfig = await requireConnectorEnabled("github");
 
         const { redirectUri: rawRedirectUri } = await request.json();
         if (!rawRedirectUri) {
@@ -58,7 +60,7 @@ export async function POST(request) {
             );
         }
 
-        const clientId = process.env.GITHUB_CLIENT_ID;
+        const clientId = providerConfig.values.clientId;
         if (!clientId) {
             return NextResponse.json(
                 {
@@ -105,7 +107,7 @@ export async function POST(request) {
         console.error("GitHub MCP OAuth init error:", err);
         return NextResponse.json(
             { error: err.message || "MCP init failed" },
-            { status: 500 },
+            { status: err.status || 500 },
         );
     }
 }

@@ -309,7 +309,18 @@ export function FilePreviewDialog({
     const isRtl = i18next.language === "ar";
     const url = file ? getFilePreviewUrl(file) : null;
     const filename = file ? getFilename(file) : null;
-    const mimeType = file?.mimeType;
+    const rawMediaKind =
+        file?.mediaType || file?._mediaItem?.type || file?.type || "";
+    const mimeType =
+        file?.mimeType ||
+        file?.contentType ||
+        (rawMediaKind === "image"
+            ? "image/png"
+            : rawMediaKind === "video"
+              ? "video/mp4"
+              : rawMediaKind === "audio"
+                ? "audio/mpeg"
+                : undefined);
     const [mediaLoaded, setMediaLoaded] = useState(false);
     const [downloading, setDownloading] = useState(false);
 

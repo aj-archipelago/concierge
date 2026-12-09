@@ -39,6 +39,67 @@ describe("media-service-utils identifier fallbacks", () => {
         console.error = originalError;
     });
 
+    it.each([401, 403, 429, 500, 503])(
+        "strict lookup preserves HTTP %s as an error",
+        async (status) => {
+            global.fetch.mockResolvedValue({ ok: false, status });
+            await expect(
+                checkMediaFile({
+                    blobPath: "media/file.png",
+                    hash: "same",
+                    throwOnError: true,
+                    fallbackToHash: false,
+                }),
+            ).rejects.toMatchObject({ status });
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("strict path lookup confirms absence without following a duplicate hash", async () => {
+        global.fetch.mockResolvedValue({ ok: false, status: 404 });
+        await expect(
+            checkMediaFile({
+                blobPath: "media/missing.png",
+                hash: "same",
+                throwOnError: true,
+                fallbackToHash: false,
+            }),
+        ).resolves.toBeNull();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([undefined, false])(
+        "passes the requested backup policy on lookup (%s)",
+        async (ensureBackup) => {
+            global.fetch.mockResolvedValue({
+                ok: true,
+                json: async () => ({ url: "https://fixture.invalid/file" }),
+            });
+            await checkMediaFile({
+                blobPath: "automations/file",
+                ensureBackup,
+            });
+            const url = new URL(global.fetch.mock.calls[0][0]);
+            expect(url.searchParams.get("ensureBackup")).toBe(
+                ensureBackup === false ? "false" : null,
+            );
+        },
+    );
+
+    it("strict lookup preserves transport and malformed response errors", async () => {
+        global.fetch.mockRejectedValueOnce(new Error("offline"));
+        await expect(
+            checkMediaFile({ hash: "legacy", throwOnError: true }),
+        ).rejects.toThrow("offline");
+        global.fetch.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({}),
+        });
+        await expect(
+            checkMediaFile({ hash: "legacy", throwOnError: true }),
+        ).rejects.toThrow("Invalid media file lookup response");
+    });
+
     it("checkMediaFile can renew a legacy hash reference after its old location moves", async () => {
         global.fetch
             .mockResolvedValueOnce({

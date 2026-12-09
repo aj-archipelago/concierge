@@ -43,6 +43,8 @@ appletSharedDataRevisionSchema.index({
     revision: -1,
 });
 
+appletSharedDataRevisionSchema.index({ revision: -1, createdAt: -1 });
+
 const AppletSharedDataRevision =
     mongoose.models.AppletSharedDataRevision ||
     mongoose.model("AppletSharedDataRevision", appletSharedDataRevisionSchema);

@@ -4,7 +4,13 @@
 
 import { POST } from "../applet/agent-chat/route";
 
+jest.mock("../utils/agent-tool-capabilities.mjs", () => ({
+    issueAgentToolsToken: jest.fn(async (user, entity) =>
+        entity ? "skills.test-token" : null,
+    ),
+}));
 const mockQuery = jest.fn();
+const mockMutate = jest.fn(async () => ({ data: { cancelRequest: true } }));
 const mockSubscribe = jest.fn(() => ({
     subscribe: jest.fn(() => ({ unsubscribe: jest.fn() })),
 }));
@@ -18,11 +24,13 @@ jest.mock("../../../src/graphql", () => {
     return {
         getClient: () => ({
             query: mockQuery,
+            mutate: mockMutate,
             subscribe: mockSubscribe,
         }),
         QUERIES: {
             SYS_ENTITY_AGENT: { kind: "Document", definitions: [] },
         },
+        MUTATIONS: { CANCEL_REQUEST: { kind: "Document", definitions: [] } },
         SUBSCRIPTIONS: {
             REQUEST_PROGRESS: { kind: "Document", definitions: [] },
         },
@@ -121,7 +129,7 @@ jest.mock("../../../src/utils/fileAccessPlanUtils.js", () => ({
     })),
 }));
 
-jest.mock("../../../app.config/config/index.js", () => ({
+jest.mock("../../../config", () => ({
     __esModule: true,
     default: {
         cortex: { defaultChatModel: "oai-gpt4o" },
@@ -136,7 +144,7 @@ jest.mock("../applet/sdk-guard.js", () => ({
             windowMs: 60_000,
         },
     },
-    withAppletSdkGuard: jest.fn(({ run }) => run()),
+    withAppletSdkGuard: jest.fn(({ run, signal }) => run({ signal })),
 }));
 
 function createRequest(body) {
@@ -308,6 +316,7 @@ describe("POST /api/applet/agent-chat", () => {
             const { getCurrentUser } = require("../utils/auth");
             getCurrentUser.mockResolvedValue({
                 _id: "viewer-1",
+                personalEntityId: "viewer-agent",
                 contextId: "user-ctx-1",
                 contextKey: "user-key-1",
             });
@@ -331,6 +340,18 @@ describe("POST /api/applet/agent-chat", () => {
 
             expect(res.status).toBe(200);
             expect(mockQuery).toHaveBeenCalled();
+            expect(mockQuery.mock.calls[0][0].variables.agentToolsToken).toBe(
+                "skills.test-token",
+            );
+            expect(
+                require("../utils/agent-tool-capabilities.mjs")
+                    .issueAgentToolsToken,
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({ _id: "viewer-1" }),
+                "viewer-agent",
+                undefined,
+                { skillsOnly: true },
+            );
             expect(App.findOne).toHaveBeenCalledWith({
                 type: "applet",
                 status: "active",
@@ -556,6 +577,7 @@ describe("POST /api/applet/agent-chat", () => {
                 expect.objectContaining({
                     variables: expect.objectContaining({
                         entityId: "personal-entity-xyz",
+                        agentToolsToken: "skills.test-token",
                         aiName: "Concierge",
                     }),
                 }),

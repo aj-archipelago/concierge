@@ -63,6 +63,9 @@ export function buildFileIdentifierAttempts({
  * @param {Object} params
  * @param {string} [params.blobPath] - Blob path within the container (preferred)
  * @param {string} [params.hash] - File hash (fallback)
+ * @param {boolean} [params.ensureBackup=true] - Request backup creation during lookup
+ * @param {boolean} [params.throwOnError=false] - Preserve lookup failures for deletion callers
+ * @param {boolean} [params.fallbackToHash=true] - Allow legacy read lookup after a path miss
  * @returns {Promise<Object|null>} Response data or null on miss/error
  */
 export async function checkMediaFile({
@@ -70,6 +73,9 @@ export async function checkMediaFile({
     blobPath,
     hash,
     signal,
+    throwOnError = false,
+    fallbackToHash = true,
+    ensureBackup = true,
     ...routing
 } = {}) {
     if (!blobPath && !hash) {
@@ -80,7 +86,7 @@ export async function checkMediaFile({
         for (const attempt of buildFileIdentifierAttempts({
             blobPath,
             hash,
-            fallbackToHash: true,
+            fallbackToHash,
         })) {
             const url = new URL(getMediaHelperUrl());
             if (attempt.blobPath) {
@@ -89,6 +95,7 @@ export async function checkMediaFile({
                 url.searchParams.set("hash", attempt.hash);
                 url.searchParams.set("checkHash", "true");
             }
+            if (!ensureBackup) url.searchParams.set("ensureBackup", "false");
             appendRoutingParams(url, routing);
 
             const response = await authorizedMediaFetch(
@@ -100,6 +107,11 @@ export async function checkMediaFile({
                 storageAuthorization,
             );
             if (!response.ok) {
+                if (throwOnError && response.status !== 404) {
+                    throw Object.assign(new Error("Media file lookup failed"), {
+                        status: response.status,
+                    });
+                }
                 continue;
             }
 
@@ -107,10 +119,13 @@ export async function checkMediaFile({
             if (data?.url) {
                 return data;
             }
+            if (throwOnError)
+                throw new Error("Invalid media file lookup response");
         }
 
         return null;
     } catch (error) {
+        if (throwOnError) throw error;
         console.error("Error checking file in media service:", error);
         return null;
     }
@@ -333,6 +348,8 @@ export async function listMediaFiles({
             return [];
         }
         const data = await response.json().catch(() => null);
+        if (throwOnError && !Array.isArray(data?.files))
+            throw new Error("Invalid material listing response");
         return Array.isArray(data?.files) ? data.files : [];
     } catch (error) {
         if (throwOnError) throw error;
@@ -362,12 +379,15 @@ export async function listSkillFiles(userContextId, skillName) {
  * @param {string} automationSlug - The automation slug
  * @returns {Promise<Array>} Array of file objects
  */
-export async function listAutomationFiles(userContextId, automationSlug) {
-    return listScopedFiles({
-        userContextId,
+export async function listAutomationFiles(
+    userContextId,
+    automationSlug,
+    { throwOnError = false } = {},
+) {
+    return listMediaFiles({
+        storageTarget: createAutomationStorageTarget(userContextId),
         subPath: automationSlug,
-        createStorageTarget: createAutomationStorageTarget,
-        label: "automation",
+        throwOnError,
     });
 }
 

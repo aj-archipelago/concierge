@@ -1,3 +1,4 @@
+import ModelPicker from "../../../src/components/ModelPicker";
 import { useContext, useEffect } from "react";
 import { useChatModels } from "../../queries/modelMetadata";
 import { LanguageContext } from "../../../src/contexts/LanguageProvider";
@@ -29,18 +30,13 @@ export default function LLMSelector({
     if (isLoading) return null;
 
     return (
-        <select
-            value={value || ""}
-            onChange={(e) => onChange(e.target.value)}
-            disabled={disabled}
-            dir={direction}
-            className="lb-input w-full text-sm"
-        >
-            {chatModels?.map((model) => (
-                <option key={model.modelId} value={model.modelId}>
-                    {model.displayName}
-                </option>
-            ))}
-        </select>
+        <div dir={direction}>
+            <ModelPicker
+                models={chatModels}
+                value={value}
+                onChange={onChange}
+                disabled={disabled}
+            />
+        </div>
     );
 }

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
+import Task from "../models/task.mjs";
 import Digest from "../models/digest.mjs";
 import { updateDigestBlocks } from "./digest-store.mjs";
 import { buildDigestBlock } from "../../../jobs/digest-build.js";
@@ -16,6 +17,8 @@ jest.mock("../models/user.mjs", () => ({
     __esModule: true,
     default: { findById: async () => ({ contextId: "user-context" }) },
 }));
+jest.mock("./tasks.js", () => ({}));
+const { prepareDigestTask } = jest.requireActual("./digest-dispatch.mjs");
 let server, owner, ids, tasks;
 beforeAll(async () => {
     server = await MongoMemoryServer.create({ instance: { ip: "127.0.0.1" } });
@@ -106,3 +109,54 @@ it("preserves failed cleanup safeguards with a simultaneous edit and another res
     });
     expect(digest.blocks[1].content).toBe("other new result");
 });
+
+it("claims and saves a legacy card when persisted task metadata has a null generation key", async () => {
+    const task = await Task.create({
+        _id: tasks[0],
+        owner,
+        type: "build-digest",
+        status: "pending",
+        progress: 0,
+        metadata: {
+            blockId: String(ids[0]),
+            prompt: "Prompt 0",
+            generationKey: null,
+        },
+    });
+    await Digest.updateOne({ owner }, { $unset: { "blocks.0.taskId": 1 } });
+    const saved = await Task.findById(task._id);
+    expect((await prepareDigestTask(saved)).claimed).toBe(true);
+    expect((await build(0)).success).toBe(true);
+    const digest = await Digest.findOne({ owner }).lean();
+    expect(digest.blocks[0].content).toBe("New Card 0");
+    expect(digest.blocks[0].taskId).toBeNull();
+    expect(digest.blocks[1].content).toBe("Old 1");
+});
+it.each([
+    ["old", "new"],
+    [null, "new"],
+    ["old", null],
+])(
+    "rejects a stale generation even with the same prompt (%s to %s)",
+    async (snapshotKey, currentKey) => {
+        const task = await Task.create({
+            owner,
+            type: "build-digest",
+            status: "pending",
+            progress: 0,
+            metadata: {
+                blockId: String(ids[0]),
+                prompt: "Prompt 0",
+                generationKey: snapshotKey,
+            },
+        });
+        await Digest.updateOne(
+            { owner },
+            { $set: { "blocks.0.generationKey": currentKey } },
+        );
+        expect((await prepareDigestTask(task)).claimed).toBe(false);
+        expect((await Digest.findOne({ owner })).blocks[0].taskId).toEqual(
+            tasks[0],
+        );
+    },
+);

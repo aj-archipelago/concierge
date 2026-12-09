@@ -3,6 +3,10 @@ import mongoose from "mongoose";
 export const taskSchema = new mongoose.Schema(
     {
         dispatchPending: { type: Boolean },
+        reviewEntityId: String,
+        reviewStep: Number,
+        reviewGeneration: Number,
+        reviewFailures: Number,
         executionStartedAt: { type: Date },
         // Cortex request ID
         cortexRequestId: {
@@ -41,7 +45,6 @@ export const taskSchema = new mongoose.Schema(
         },
         metadata: {
             type: mongoose.Schema.Types.Mixed,
-            default: null,
         },
         assistantEntityId: String,
         assistantRootId: mongoose.Schema.Types.ObjectId,
@@ -49,6 +52,8 @@ export const taskSchema = new mongoose.Schema(
         assistantDepth: { type: Number, default: 0 },
         assistantPending: { type: Boolean, default: false },
         assistantDispatches: { type: [String], default: undefined },
+        assistantExecutions: { type: [String], default: undefined },
+        assistantCreations: { type: [String], default: undefined },
         // Private task/question context must not appear in shared run responses
         // or embedded task snapshots. Only continuation code opts into reading it.
         assistantContext: { type: mongoose.Schema.Types.Mixed, select: false },
@@ -96,7 +101,7 @@ export const taskSchema = new mongoose.Schema(
             },
             trigger: {
                 type: String,
-                enum: ["manual", "scheduled"],
+                enum: ["manual", "scheduled", "api"],
             },
             scheduledFor: {
                 type: Date,
@@ -142,6 +147,8 @@ taskSchema.index({ status: 1, assistantPending: 1, updatedAt: 1 });
 taskSchema.index({ createdAt: -1 });
 taskSchema.index({ createdAt: -1, _id: -1 });
 taskSchema.index({ owner: 1 });
+taskSchema.index({ owner: 1, assistantEntityId: 1, createdAt: -1 });
+taskSchema.index({ owner: 1, assistantEntityId: 1, updatedAt: -1 });
 taskSchema.index({ owner: 1, assistantRootId: 1 });
 taskSchema.index({ owner: 1, status: 1, dismissed: 1, createdAt: -1 });
 taskSchema.index({ owner: 1, "automation.automationId": 1, createdAt: -1 });

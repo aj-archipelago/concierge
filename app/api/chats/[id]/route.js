@@ -151,6 +151,7 @@ export async function PUT(req, { params }) {
         }
         delete body.messageUpdates;
         delete body.appendMessage;
+        delete body.discussionAppletId;
 
         // First, get the existing chat to preserve server-generated messages
         const loaded = await getChatForOwnerWrite(id, currentUser._id);
@@ -162,6 +163,38 @@ export async function PUT(req, { params }) {
         }
         const existingChat = loaded.chat;
         const { access } = loaded;
+
+        if (body.stopRequested && typeof body.stopSubscriptionId === "string") {
+            const subscriptionId = body.stopSubscriptionId;
+            if (
+                subscriptionId &&
+                existingChat.activeSubscriptionId === subscriptionId
+            ) {
+                const expectedState = { activeSubscriptionId: subscriptionId };
+                // Whichever reaches storage first (Stop or the terminal event) owns this reply.
+                if (messageToAppend) {
+                    await appendChatMessage(existingChat, messageToAppend, {
+                        dedupeKey: `stream:${subscriptionId}`,
+                        expectedState,
+                    });
+                }
+                await Chat.findOneAndUpdate(
+                    { _id: id, ...expectedState },
+                    {
+                        isChatLoading: false,
+                        activeSubscriptionId: null,
+                        stopRequestedSubscriptionIds: addStoppedSubscription(
+                            existingChat.stopRequestedSubscriptionIds,
+                            subscriptionId,
+                        ),
+                    },
+                );
+            }
+            return NextResponse.json(
+                await getChatById(id, { limit: DEFAULT_CHAT_MESSAGES_LIMIT }),
+            );
+        }
+        delete body.stopSubscriptionId;
 
         if (
             Object.prototype.hasOwnProperty.call(body, "isPublic") &&

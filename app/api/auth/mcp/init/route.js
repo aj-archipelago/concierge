@@ -1,3 +1,7 @@
+import {
+    requireConnectorEnabled,
+    connectorForMcpServer,
+} from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../utils/auth";
 import {
@@ -11,6 +15,7 @@ import {
     discoverMcpOAuthMetadata,
     isAllowedMcpOAuthRedirectUri,
     registerMcpOAuthClient,
+    getRegisteredMcpOAuthClient,
 } from "../../../utils/mcpOAuth";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +42,7 @@ export async function POST(request) {
                 { status: 401 },
             );
         }
+        await requireConnectorEnabled("custom");
 
         const { serverId, redirectUri: rawRedirectUri } = await request.json();
         if (!isCustomServerId(serverId)) {
@@ -90,11 +96,15 @@ export async function POST(request) {
             );
         }
 
-        const metadata = await discoverMcpOAuthMetadata(serverConfig.url);
-        const registration = await registerMcpOAuthClient(
-            metadata,
-            redirectUri,
+        await requireConnectorEnabled(
+            connectorForMcpServer(serverId, serverConfig),
         );
+        const registered = await getRegisteredMcpOAuthClient(serverConfig.url);
+        const metadata =
+            registered || (await discoverMcpOAuthMetadata(serverConfig.url));
+        const registration = registered
+            ? { client_id: registered.clientId }
+            : await registerMcpOAuthClient(metadata, redirectUri);
         const { codeVerifier, codeChallenge } = createPkcePair();
         const state = createMcpOAuthState();
 
@@ -112,18 +122,24 @@ export async function POST(request) {
             authorizationEndpoint: metadata.authorizationEndpoint,
             tokenEndpoint: metadata.tokenEndpoint,
             registrationEndpoint: metadata.registrationEndpoint,
+            ...(registered ? { registeredResourceUrl: serverConfig.url } : {}),
         };
         user.markModified("mcpOAuthPending");
         await user.save();
 
-        return NextResponse.json({
-            authorizeUrl: buildMcpAuthorizationUrl({
+        const authorizeUrl = new URL(
+            buildMcpAuthorizationUrl({
                 metadata,
                 clientId: registration.client_id,
                 redirectUri,
                 codeChallenge,
                 state,
             }),
+        );
+        if (registered?.scopes)
+            authorizeUrl.searchParams.set("scope", registered.scopes.join(" "));
+        return NextResponse.json({
+            authorizeUrl: authorizeUrl.toString(),
             state,
         });
     } catch (error) {

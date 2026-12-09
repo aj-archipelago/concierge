@@ -208,7 +208,16 @@ it("waits until a foreground reply settles before refreshing or acknowledging", 
     expect(mockMarkRead).not.toHaveBeenCalled();
     view.rerender({ busy: false, messages: [] });
     await advance(20);
-    expect(client.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(
+        client.invalidateQueries.mock.calls.map(([options]) => options),
+    ).toEqual(
+        expect.arrayContaining([
+            { queryKey: ["chat", "job-chat"], exact: true },
+            { queryKey: ["assistant-teams", "owner", { chatId: "job-chat" }] },
+            { queryKey: ["tasks", "live"] },
+        ]),
+    );
+    expect(client.invalidateQueries).toHaveBeenCalledTimes(3);
     view.rerender({ busy: false, messages: [{ _id: result.messageId }] });
     await advance(20);
     intersect(screen.getByTestId(result.messageId));
@@ -238,4 +247,12 @@ it("cancels observers and acknowledgement timers when the panel closes", async (
     await advance(500);
     expect(mockMarkRead).not.toHaveBeenCalled();
     expect(observers.size).toBe(0);
+});
+
+it("refreshes the current chat's durable team results when its foreground turn ends", () => {
+    const view = setup({ busy: true });
+    view.rerender({ busy: false });
+    expect(client.invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["assistant-teams", "owner", { chatId: "job-chat" }],
+    });
 });

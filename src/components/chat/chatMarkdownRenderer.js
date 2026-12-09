@@ -237,7 +237,9 @@ function renderChatMarkdownMessage({
             const isMarkdown = language === "md" || language === "markdown";
             const isHtml =
                 language === "html" ||
-                (match && /<[a-z][\s\S]*>/i.test(codeString.trim()));
+                (match &&
+                    language?.toLowerCase() !== "json" &&
+                    /<[a-z][\s\S]*>/i.test(codeString.trim()));
 
             if (isMarkdown && match && MarkdownCodeBlockComponent) {
                 return (
@@ -260,7 +262,7 @@ function renderChatMarkdownMessage({
             return match ? (
                 <CodeBlock
                     key={`codeblock-${++componentIndex}`}
-                    code={children}
+                    code={codeString}
                     language={language}
                     {...props}
                 />

@@ -22,3 +22,15 @@ After saving, confirm the new cap on the key’s card. If saving fails, refresh 
 Cortex checks the budget before starting public REST generation requests. At the estimated cap, new requests receive HTTP 429 with the reset time and Retry-After. Already-running requests can complete and exceed the cap. Requests explicitly rejected by the provider (such as invalid input, authentication failures, or rate limits) do not consume the weekly allowance. Interrupted responses or missing model prices use conservative fallback estimates, marked in the budget display. This is an approximate spending guard, not an exact billing limit. It does not replace separately suspended credentials or gateway blocks, and does not apply to internal GraphQL/entity work.
 
 Allowance checks and increments use shared Redis counters. Mongo stores the policy and periodic spend snapshots. Cap edits and displayed spend can take about one minute to catch up. During accounting outages, Cortex uses the last locally known allowance and continues serving requests; additional spend may occur. Redis recovery restores the last saved snapshot, so recent unsaved or outage usage may be absent from the allowance. This availability-first behavior is intentional for approximate limits.
+
+## Gemini cache costs
+
+From January 12, 2027, Vertex charges 1.25 times the normal input rate for tokens written to the Argon or Carbon cache. Cache reads keep their discounted rate. When Vertex omits the write count, **Partial** shows the known cost, including ordinary input and cache reads. The weekly allowance charges the known subtotal and flags the estimate. Google Cloud Billing is the source for the actual charge.
+
+For one-off prompts, native Gemini clients can send `cacheControl.mode` set to `off` from January 12. Compare the write premium with the savings on repeated prompts before changing a workload.
+
+## Antigravity CLI with a Cortex key
+
+Antigravity CLI can use Gemini models through Cortex. Set `GEMINI_API_KEY` to your Cortex API key and `GOOGLE_GEMINI_BASE_URL` to your environment’s Cortex URL followed by `/gemini`. Then run `agy --settings '{"modelProvider":"gemini"}' --model gemini-4-neon`. This provider setting applies only to that CLI session; Google-account sign-in uses a different service.
+
+Native Gemini requests preserve tool calls, thought signatures, and streaming responses. Generation is charged to the Cortex key’s weekly allowance using provider-reported usage, including thinking tokens. Model discovery and token counting do not incur a generation debit. Use an administrator-provided Cortex key and host for the intended environment.

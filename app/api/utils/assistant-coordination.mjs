@@ -1,3 +1,5 @@
+import { BACKGROUND_RUNTIME_MS } from "./background-policy.mjs";
+import { discoverAssistants } from "./assistant-discovery.mjs";
 import {
     TEAM_TOOLS,
     executeAssistantTeamTool,
@@ -6,18 +8,23 @@ import {
     validateTeamArtifacts,
 } from "./assistant-teams.mjs";
 import {
+    assistantFailureReason,
+    MISSING_ASSISTANT_FAILURE,
     readAssistantTasks,
     ACTIVE_ASSISTANT_STATUSES,
 } from "./assistant-progress.mjs";
 import { withAssistantDispatchLock } from "./agent-tool-capabilities.mjs";
 import { createHash } from "node:crypto";
 import mongoose from "mongoose";
+import en from "../../../config/default/locales/en.json" with { type: "json" };
+import ar from "../../../config/default/locales/ar.json" with { type: "json" };
 import AssistantMessage from "../models/assistant-message.mjs";
+import { ASSISTANT_MESSAGE_PENDING_INDEX } from "../models/assistant-message-indexes.mjs";
 import Task from "../models/task.mjs";
 import Chat from "../models/chat.mjs";
 import User from "../models/user.mjs";
 import Notification from "../models/notification.mjs";
-import { searchColleagues, requireColleague } from "./colleagues.js";
+import { requireColleague } from "./colleagues.js";
 import { createBackgroundTask, enqueueAssistantContinuation } from "./tasks.js";
 import {
     publishColleagueMessage,
@@ -48,6 +55,19 @@ const text = (value, name, max = 12000) => {
 };
 const stopped = ["cancelled", "abandoned", "failed"];
 
+function handoffMessage(tool, receipts, locale) {
+    const language = /^ar(?:-|$)/i.test(locale || "") ? "ar" : "en";
+    const copy = language === "ar" ? ar : en;
+    const pending = receipts.filter((receipt) => receipt.status === "pending");
+    if (!pending.length) return copy["teams.handoffReturned"];
+    if (tool === "askuser") return pending[0].request;
+    const names = pending.map((receipt) => receipt.name).filter(Boolean);
+    if (!names.length) return copy["teams.waitingForReplies"];
+    return copy["teams.waitingForRecipients"].replace("{{names}}", () =>
+        new Intl.ListFormat(language).format(names),
+    );
+}
+
 async function privateChat(user, chatId, entityId) {
     if (!mongoose.isValidObjectId(chatId))
         fail("A private chat with this assistant is required", 403);
@@ -67,7 +87,7 @@ async function privateChat(user, chatId, entityId) {
 
 async function sourceTask(user, entity, binding, checkpoint, title) {
     if (!binding?.taskId) fail("This run has no continuation context", 409);
-    if (binding.anchor) {
+    if (binding.anchor && !binding.foregroundTeam) {
         await privateChat(user, binding.chatId, entity.id);
         await Task.updateOne(
             { _id: binding.taskId },
@@ -131,6 +151,44 @@ async function reserveMessage(source, id) {
     if (!root)
         fail(
             "This workflow is stopped or has reached its 64-message limit",
+            409,
+        );
+}
+
+// Durable limits belong to the root, so forks and fresh continuation tokens
+// cannot reset them. The conditional update is atomic across worker replicas.
+export async function reserveAssistantCreation({
+    user,
+    entity,
+    binding,
+    requestKey,
+}) {
+    if (!user?._id || !entity?.id || !binding?.taskId)
+        fail(
+            "An active assistant chat or task is required to create a specialist",
+            409,
+        );
+    const source = await sourceTask(
+        user,
+        entity,
+        binding,
+        "Create a reusable specialist",
+    );
+    const root = await Task.findOneAndUpdate(
+        {
+            _id: source.assistantRootId || source._id,
+            owner: user._id,
+            status: { $in: ACTIVE_ASSISTANT_STATUSES },
+            $or: [
+                { assistantCreations: requestKey },
+                { "assistantCreations.11": { $exists: false } },
+            ],
+        },
+        { $addToSet: { assistantCreations: requestKey } },
+    );
+    if (!root)
+        fail(
+            "This workflow is stopped or has reached its 12-specialist creation limit. Reuse an existing assistant.",
             409,
         );
 }
@@ -306,6 +364,13 @@ async function questionForAnswer(user, entity, binding, args) {
     return message;
 }
 
+const foregroundTeamTools = new Set([
+    "updateassistantteam",
+    "finishassistantteam",
+    "recruitassistant",
+    "messageassistants",
+]);
+
 async function executeCoordinationToolUnlocked({
     user,
     entity,
@@ -314,46 +379,105 @@ async function executeCoordinationToolUnlocked({
     args,
     operationId,
 }) {
-    if (TEAM_TOOLS.has(tool)) {
-        if (binding?.chatId) await privateChat(user, binding.chatId, entity.id);
+    const resumeTeam =
+        binding?.anchor && args.teamId && foregroundTeamTools.has(tool);
+    if (resumeTeam || (binding?.chatId && TEAM_TOOLS.has(tool)))
+        await privateChat(user, binding.chatId, entity.id);
+    if (resumeTeam) {
+        if (!mongoose.isValidObjectId(args.teamId)) fail("Invalid team ID");
+        const root = await Task.findOne({
+            _id: args.teamId,
+            owner: user._id,
+            assistantEntityId: entity.id,
+            assistantTeamRevision: { $gt: 0 },
+        }).select("+assistantContext +assistantTeam");
+        const conversation =
+            root && (await getAssistantConversation(user, root));
         if (
-            binding?.anchor &&
-            args.teamId &&
-            ["updateassistantteam", "finishassistantteam"].includes(tool)
-        ) {
-            if (!mongoose.isValidObjectId(args.teamId)) fail("Invalid team ID");
-            const root = await Task.findOne({
-                _id: args.teamId,
-                owner: user._id,
-                assistantEntityId: entity.id,
-                assistantTeamRevision: { $gt: 0 },
-            }).select("+assistantContext +assistantTeam");
-            const conversation =
-                root && (await getAssistantConversation(user, root));
+            !root ||
+            root.assistantTeam?.coordinatorId !== entity.id ||
+            String(conversation?.chat?._id) !== String(binding.chatId)
+        )
+            fail(
+                "This team does not belong to this coordinator conversation",
+                403,
+            );
+        if (tool === "updateassistantteam" && args.resume === true) {
             if (
-                !root ||
-                root.assistantTeam?.coordinatorId !== entity.id ||
-                String(conversation?.chat?._id) !== String(binding.chatId)
+                args.plan !== undefined ||
+                args.currentStep !== undefined ||
+                args.decision !== undefined
             )
                 fail(
-                    "This team does not belong to this coordinator conversation",
-                    403,
+                    "Resume first, then update the team's plan with its new revision",
                 );
             if (
-                root.status !== "waiting" ||
-                (await getTaskLiveState(String(root._id)))
+                root.type !== "assistant-run" ||
+                root.assistantDepth ||
+                root.status !== "failed" ||
+                root.assistantTeam.state !== "active" ||
+                root.assistantTeamRevision !== args.revision
             )
-                fail(
-                    "This team is not paused. ReadAssistantTeam before changing it from chat",
-                    409,
-                );
-            binding = {
-                ...binding,
-                taskId: String(root._id),
-                turn: root.assistantTurn,
-                foregroundTeam: true,
+                fail("Read the current failed team before resuming it", 409);
+            if (
+                root.assistantTurn >= 31 ||
+                root.assistantExecutions?.length >= 128
+            )
+                fail("This team has reached its workflow limit", 409);
+            if (await getTaskLiveState(String(root._id)))
+                fail("The previous worker is still finishing", 409);
+            const claimed = await Task.updateOne(
+                {
+                    _id: root._id,
+                    owner: user._id,
+                    status: "failed",
+                    assistantTurn: root.assistantTurn,
+                    assistantTeamRevision: args.revision,
+                },
+                {
+                    $set: {
+                        status: "waiting",
+                        assistantPending: true,
+                        assistantSelfContinue: true,
+                        error: "",
+                        statusText: "Continuing from saved work",
+                    },
+                    $inc: { assistantTeamRevision: 1 },
+                },
+            );
+            if (!claimed.modifiedCount)
+                fail("The team changed. ReadAssistantTeam again", 409);
+            // The normal reconciler waits for pending questions, the foreground
+            // conversation and the old worker before claiming exactly one turn.
+            return {
+                success: true,
+                teamId: String(root._id),
+                revision: args.revision + 1,
+                message:
+                    "The same team will continue from saved work and outstanding replies.",
             };
         }
+        if (
+            root.status !== "waiting" ||
+            (await getTaskLiveState(String(root._id)))
+        )
+            fail(
+                "This team is not paused. ReadAssistantTeam before changing it from chat",
+                409,
+            );
+        binding = {
+            ...binding,
+            taskId: String(root._id),
+            turn: root.assistantTurn,
+            foregroundTeam: true,
+        };
+    }
+    if (args.resume === true)
+        fail(
+            "Resume a failed team from its private coordinator conversation",
+            409,
+        );
+    if (TEAM_TOOLS.has(tool)) {
         const questionAnswers = [];
         if (
             tool === "finishassistantteam" &&
@@ -411,6 +535,23 @@ async function executeCoordinationToolUnlocked({
             { user, entity, binding, tool, args, operationId, questionAnswers },
             sourceTask,
         );
+        if (tool === "startassistantteam") {
+            // A new job must see today's owned specialists, even if the chat
+            // remembers an older roster. Keep the response bounded and private.
+            try {
+                result.recruitment = await discoverAssistants(user, {
+                    access: "mine",
+                    sort: "newest",
+                });
+                result.recruitment.access = "mine";
+                result.recruitment.sort = "newest";
+            } catch {
+                result.recruitment = {
+                    unavailable: true,
+                    next: "The current directory could not be loaded. Call ListAssistants before recruiting; do not assume the previous roster is current.",
+                };
+            }
+        }
         // The completed root also retains these answers so reconciliation can
         // finish this projection after a crash, without starting another run.
         for (const entry of questionAnswers) {
@@ -426,24 +567,7 @@ async function executeCoordinationToolUnlocked({
         if (binding?.chatId) await privateChat(user, binding.chatId, entity.id);
         return readAssistantTasks(user, entity.id, args);
     }
-    if (tool === "listassistants") {
-        const { colleagues, ...page } = await searchColleagues(user, {
-            query: args.query,
-            offset: args.offset,
-            status: "active",
-            limit: 12,
-        });
-        return {
-            ...page,
-            assistants: colleagues.map(({ id, name, description, kind }) => ({
-                id,
-                name,
-                description,
-                kind,
-            })),
-            next: "Search by role or specialty. Use nextOffset to see more; reuse known IDs.",
-        };
-    }
+    if (tool === "listassistants") return discoverAssistants(user, args);
     if (tool === "answertaskquestion") {
         const message = await questionForAnswer(user, entity, binding, args);
         if (message.status !== "pending")
@@ -512,9 +636,36 @@ async function executeCoordinationToolUnlocked({
                     t.assistantContext?.sourceChatId || t.invokedFrom?.chatId,
                 ) === String(binding.chatId),
         );
+        if (
+            !binding.foregroundTeam &&
+            validated.some((r) => r.purpose === "review" && !r.separateTask)
+        ) {
+            const teams = sameChat.filter(
+                (task) =>
+                    task.assistantTeamRevision > 0 &&
+                    String(task._id) !== String(binding.taskId),
+            );
+            if (teams.length)
+                return {
+                    success: false,
+                    code: "team_id_required",
+                    teamIds: teams.map((task) => String(task._id)),
+                    message:
+                        "Read the intended team and pass its teamId for a revision review. Use separateTask only for an explicitly independent review.",
+                };
+        }
         const pending = await AssistantMessage.find({
             owner: user._id,
-            sourceTaskId: { $in: sameChat.map((t) => t._id) },
+            sourceTaskId: {
+                $in: sameChat
+                    .filter(
+                        (t) =>
+                            !binding.foregroundTeam ||
+                            String(t.assistantRootId || t._id) ===
+                                binding.taskId,
+                    )
+                    .map((t) => t._id),
+            },
             status: "pending",
         }).lean();
         const conflicts = pending.filter(
@@ -551,7 +702,17 @@ async function executeCoordinationToolUnlocked({
     const title =
         args.title == null ? undefined : text(args.title, "title", 120);
     const source = await sourceTask(user, entity, binding, checkpoint, title);
+    // Leave the final two minutes for delivery. Required handoffs still run
+    // in parallel, with the sender safely checkpointed until replies arrive.
+    const suspend =
+        wait ||
+        (!binding.anchor &&
+            source.executionStartedAt &&
+            Date.now() - source.executionStartedAt.getTime() >=
+                BACKGROUND_RUNTIME_MS - 120_000);
     const teamRoot = await teamForTask(source);
+    if (args.teamId && String(teamRoot?._id) !== args.teamId)
+        fail("The specified team does not match this assignment", 409);
     if (teamRoot) {
         if (teamRoot.assistantTeam.state !== "active")
             fail("This team is no longer active", 409);
@@ -591,6 +752,7 @@ async function executeCoordinationToolUnlocked({
             "Answer this discussion question directly. Do not launch another assignment or question",
             409,
         );
+    const completed = new Map();
     // One active assignment per teammate in a team. Questions use separate
     // short turns, so a specialist can ask its waiting coordinator without a cycle.
     if (teamRoot) {
@@ -600,6 +762,40 @@ async function executeCoordinationToolUnlocked({
         }).select("_id");
         for (const [index, request] of validated.entries()) {
             if (!request.toEntityId || request.purpose === "question") continue;
+            // A later turn can issue the same completed assignment with a new
+            // operation ID. Return its receipt before allocating another task.
+            if (request.purpose === "assignment" && !request.separateTask) {
+                const candidates = await AssistantMessage.find({
+                    owner: user._id,
+                    sourceTaskId: source._id,
+                    toEntityId: request.toEntityId,
+                    purpose: "assignment",
+                    status: "answered",
+                    _id: { $ne: idFor(`${operationId}:${index}`) },
+                })
+                    .select("_id taskId payload")
+                    .lean();
+                // payload is randomly encrypted as one field. Compare only
+                // after the driver has decrypted the source task's receipts.
+                const previous = candidates.find(
+                    ({ payload }) =>
+                        payload?.message === request.message &&
+                        payload?.handback?.outcome === "completed",
+                );
+                if (previous) {
+                    completed.set(index, {
+                        success: false,
+                        created: false,
+                        code: "assignment_already_completed",
+                        messageId: String(previous._id),
+                        taskId: String(previous.taskId),
+                        summary: previous.payload.handback.summary,
+                        message:
+                            "Use the saved result. If new evidence changes the assignment, describe that evidence and the remaining work.",
+                    });
+                    continue;
+                }
+            }
             const existing = await AssistantMessage.findOne({
                 owner: user._id,
                 sourceTaskId: {
@@ -622,9 +818,22 @@ async function executeCoordinationToolUnlocked({
                 );
         }
     }
+    if (completed.size === validated.length) {
+        if (completed.size === 1) return completed.get(0);
+        return {
+            success: false,
+            created: false,
+            code: "assignment_already_completed",
+            receipts: [...completed.values()],
+        };
+    }
     const ids = [];
     const receipts = [];
     for (const [index, request] of validated.entries()) {
+        if (completed.has(index)) {
+            receipts.push(completed.get(index));
+            continue;
+        }
         const id = idFor(`${operationId}:${index}`);
         await reserveMessage(source, id);
         // Persist the wakeup obligation before the envelope. A crash after
@@ -680,17 +889,14 @@ async function executeCoordinationToolUnlocked({
         receipts,
         messageIds: ids,
         delivery: "durably_queued",
-        ...(wait ? { assistantYield: true } : {}),
-        message: wait
-            ? `Request saved${
-                  validated.some((r) => r.recipientName)
-                      ? ` for ${validated
-                            .map((r) => r.recipientName)
-                            .filter(Boolean)
-                            .join(", ")}`
-                      : ""
-              }. I’ll continue when the replies arrive. You can keep chatting.`
-            : "Requests saved. These receipts confirm what was sent. Continue independent work or conversation; replies arrive automatically. Use ReadAssistantTasks for status, never resend to check.",
+        ...(suspend
+            ? { assistantYield: true }
+            : !binding.anchor
+              ? { checkAssistantReplies: true }
+              : {}),
+        message: suspend
+            ? handoffMessage(tool, receipts, args.locale || binding.locale)
+            : "Requests saved. These receipts confirm what was sent. Continue independent work. If the deliverable needs a reply, give a short progress update and leave the finished deliverable to the resumed turn. Use ReadAssistantTasks for status, never resend to check.",
     };
 }
 
@@ -699,6 +905,26 @@ export async function prepareAssistantTurn(taskId, entityId, brief) {
     if (!task) fail("Task not found", 404);
     if (task.assistantEntityId && task.assistantEntityId !== entityId)
         fail("The assigned assistant changed while this task was waiting", 409);
+    if (!ACTIVE_ASSISTANT_STATUSES.includes(task.status))
+        fail("This assistant task is no longer active", 409);
+    const execution = `${task._id}:${task.assistantTurn || 0}`;
+    const admitted = await Task.findOneAndUpdate(
+        {
+            _id: task.assistantRootId || task._id,
+            owner: task.owner,
+            status: { $in: ACTIVE_ASSISTANT_STATUSES },
+            $or: [
+                { assistantExecutions: execution },
+                { "assistantExecutions.127": { $exists: false } },
+            ],
+        },
+        { $addToSet: { assistantExecutions: execution } },
+    );
+    if (!admitted)
+        fail(
+            "This workflow is stopped or has reached its 128-turn limit. Review the saved work before starting another task.",
+            409,
+        );
     const context = task.assistantContext || { brief };
     await Task.updateOne(
         { _id: taskId },
@@ -745,7 +971,7 @@ export async function prepareAssistantTurn(taskId, entityId, brief) {
             })),
             null,
             2,
-        )}\n\nRead the referenced files. Apply the replies, preserve the user's constraints, and continue from the saved stage. A failed reply is not approval. This background turn remains part of the source conversation. Client-only canvas/open actions must happen in that foreground chat; use its recorded tool receipts and do not repeat a delivery question already resolved there.`,
+        )}\n\nRead the referenced files. Use the returned work and the user's constraints to continue from the saved stage. When one integrated answer was requested, incorporate the writer's or reviewer's contribution into that answer. A failed reply is not approval. This background turn remains part of the source conversation. Client-only canvas/open actions must happen in that foreground chat; use its recorded tool receipts and do not repeat a delivery question already resolved there.`,
     };
 }
 
@@ -910,7 +1136,7 @@ async function reconcileMessage(message) {
     else if (!task || stopped.includes(task.status))
         await answerMessage(
             message,
-            task?.error || "The assistant's task did not complete.",
+            assistantFailureReason(task) || MISSING_ASSISTANT_FAILURE,
             "failed",
         );
 }
@@ -1001,8 +1227,13 @@ async function resumeTaskUnlocked(task) {
 export async function reconcileAssistantMessages() {
     const errors = [];
     const messages = await AssistantMessage.find({ status: "pending" })
-        .sort({ updatedAt: 1 })
-        .limit(200);
+        .sort(ASSISTANT_MESSAGE_PENDING_INDEX.key)
+        .limit(200)
+        .catch((error) => {
+            // An unavailable message scan must not block independent continuations.
+            errors.push(error);
+            return [];
+        });
     for (const message of messages) {
         try {
             await reconcileMessage(message);
@@ -1013,7 +1244,7 @@ export async function reconcileAssistantMessages() {
         await AssistantMessage.updateOne(
             { _id: message._id },
             { $set: { updatedAt: new Date() } },
-        );
+        ).catch((error) => errors.push(error));
     }
     const tasks = await Task.find({
         $or: [
@@ -1023,7 +1254,11 @@ export async function reconcileAssistantMessages() {
     })
         .select("+assistantContext")
         .sort({ updatedAt: 1 })
-        .limit(100);
+        .limit(100)
+        .catch((error) => {
+            errors.push(error);
+            return [];
+        });
     for (const task of tasks) {
         try {
             await resumeTask(task);
@@ -1033,7 +1268,7 @@ export async function reconcileAssistantMessages() {
         await Task.updateOne(
             { _id: task._id },
             { $set: { updatedAt: new Date() } },
-        );
+        ).catch((error) => errors.push(error));
     }
     if (errors.length)
         throw new Error(
@@ -1054,8 +1289,7 @@ export async function executeCoordinationTool(input) {
               })
             : null;
         const foregroundTeamId =
-            input.binding?.anchor &&
-            ["updateassistantteam", "finishassistantteam"].includes(input.tool)
+            input.binding?.anchor && foregroundTeamTools.has(input.tool)
                 ? input.args.teamId
                 : null;
         const rootId =

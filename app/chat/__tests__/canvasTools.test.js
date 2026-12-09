@@ -229,3 +229,17 @@ describe("GetCanvasState", () => {
         expect(result.data.description).toContain("applet");
     });
 });
+
+test("an empty HTML preview frame is reported before screenshot capture", async () => {
+    document.body.innerHTML =
+        '<div data-tab-id="loading"><iframe></iframe></div>';
+    const result = await handleInspectCanvas(
+        {},
+        {
+            getActiveTabId: () => "loading",
+            getActiveTabContent: () => ({ type: "html" }),
+        },
+    );
+    expect(result.data.screenshot).toBeUndefined();
+    expect(result.data.description).toContain("still loading");
+});

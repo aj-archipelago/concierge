@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { getClient, QUERIES } from "../../utils/cortex-client.js";
+import { getClient, QUERIES, MUTATIONS } from "../../utils/cortex-client.js";
+import { issueAgentToolsToken } from "../../utils/agent-tool-capabilities.mjs";
 import { getCurrentUser } from "../../utils/auth.js";
 import {
     buildFileAccessPlan,
     buildRunContext,
 } from "../../../../src/utils/fileAccessPlanUtils.js";
-import config from "../../../../app.config/config/index.js";
+import config from "../../../../config";
 import Applet from "../../models/applet.js";
 import { validateAppletAccess } from "../access.js";
 import { APPLET_SDK_LIMITS, withAppletSdkGuard } from "../sdk-guard.js";
@@ -19,17 +20,38 @@ function createAgentChatStreamingResponse({
     graphqlClient,
     variables,
     signal,
+    headers,
 }) {
+    let runningRequestId;
+    let completed = false;
+    const cancelRun = () => {
+        if (!runningRequestId || completed) return;
+        completed = true;
+        void graphqlClient
+            .mutate({
+                mutation: MUTATIONS.CANCEL_REQUEST,
+                variables: { requestId: runningRequestId },
+            })
+            .catch((error) =>
+                console.error(
+                    "[applet-agent-chat] cancellation failed",
+                    error.message,
+                ),
+            );
+    };
     return createGraphqlProgressSseResponse({
         logPrefix: "applet-agent-chat",
         timeoutMs: 295_000,
         timeoutMessage: "Agent chat request timed out before completion",
         keepAliveMs: 15_000,
+        signal,
+        onCancel: cancelRun,
         run: async ({
             sendEvent,
             closeStream,
             unsubscribe,
             subscribeToRequestProgress,
+            signal: executionSignal,
         }) => {
             // Flush response headers before Cortex finishes long-running work.
             sendEvent("started", {});
@@ -38,10 +60,16 @@ function createAgentChatStreamingResponse({
                 query: QUERIES.SYS_ENTITY_AGENT,
                 variables: { ...variables, stream: true },
                 fetchPolicy: "network-only",
-                context: signal ? { fetchOptions: { signal } } : undefined,
+                context: { headers, fetchOptions: { signal: executionSignal } },
             });
             const agent = response.data?.sys_entity_agent;
             const subscriptionId = agent?.result;
+            runningRequestId = subscriptionId;
+            if (executionSignal.aborted) {
+                cancelRun();
+                closeStream();
+                return;
+            }
 
             if (!subscriptionId) {
                 sendEvent("error", {
@@ -54,6 +82,7 @@ function createAgentChatStreamingResponse({
             let accumulated = "";
             const initialTool = parseToolMetadata(agent?.tool);
             const finishFailure = (message) => {
+                cancelRun();
                 sendEvent("error", {
                     error: message || "Agent chat streaming failed",
                 });
@@ -82,6 +111,7 @@ function createAgentChatStreamingResponse({
                     }
 
                     if (progress === 1) {
+                        completed = true;
                         if (!accumulated) {
                             accumulated =
                                 extractTextFromProgressData(resultData) ||
@@ -201,26 +231,61 @@ export async function POST(request) {
             api: "agent.chat",
             limits: APPLET_SDK_LIMITS.agentChat,
             signal: request.signal,
-            run: async () => {
+            run: async ({ signal }) => {
+                variables.agentToolsToken = await issueAgentToolsToken(
+                    user,
+                    variables.entityId,
+                    undefined,
+                    { skillsOnly: true },
+                );
                 const graphqlClient = getClient();
+                const headers = {
+                    "x-cortex-client": "concierge.applet.agent.chat",
+                    "x-cortex-applet-id": appletId,
+                };
+                console.info(
+                    JSON.stringify({
+                        event: "sdk_agent_start",
+                        appletId,
+                        userId: String(user._id),
+                        entityId: variables.entityId,
+                        stream: stream === true,
+                    }),
+                );
                 if (stream === true) {
                     return createAgentChatStreamingResponse({
                         graphqlClient,
                         variables,
-                        signal: request.signal,
+                        signal,
+                        headers,
                     });
                 }
                 const response = await graphqlClient.query({
                     query: QUERIES.SYS_ENTITY_AGENT,
                     variables,
                     fetchPolicy: "network-only",
-                    context: request.signal
-                        ? { fetchOptions: { signal: request.signal } }
-                        : undefined,
+                    context: { headers, fetchOptions: { signal } },
                 });
 
                 const data = response.data?.sys_entity_agent;
                 const { citations, metadata } = parseToolMetadata(data?.tool);
+                if (metadata.admissionError) {
+                    const failure = metadata.admissionError;
+                    return NextResponse.json(
+                        {
+                            error:
+                                data.errors?.join("; ") ||
+                                "Agent request limited",
+                            code: failure.code,
+                        },
+                        {
+                            status: failure.status,
+                            headers: {
+                                "Retry-After": String(failure.retryAfter || 5),
+                            },
+                        },
+                    );
+                }
 
                 return NextResponse.json({
                     result: data?.result || "",

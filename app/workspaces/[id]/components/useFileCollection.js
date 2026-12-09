@@ -142,7 +142,7 @@ export function useFileCollection({
                 chatId: currentChatId,
                 workspaceId: currentWorkspaceId,
             });
-            if (!listParams.userId) return;
+            if (!listParams.userId && !listParams.contextId) return;
 
             const requestKey = JSON.stringify({
                 ...listParams,

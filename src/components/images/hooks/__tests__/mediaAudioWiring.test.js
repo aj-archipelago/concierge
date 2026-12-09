@@ -357,7 +357,7 @@ describe("media audio model wiring", () => {
         expect(src).toMatch(/handleAddSelectedReferencesForRow/);
         expect(src).toMatch(/getReferenceMediaForTargetKind/);
         expect(src).toMatch(/referenceKind: row\?\.kind/);
-        expect(src).toMatch(/inputImageRole: VIDEO_EXTEND_REFERENCE_ROLE/);
+        expect(src).toMatch(/inputImageRole: videoRole/);
         expect(src).toMatch(/Select item\(s\) below and click add/);
         expect(src).toMatch(/t\("Add"\)/);
         expect(src).toMatch(/isRequirementMet/);

@@ -1,4 +1,7 @@
+/* eslint-disable testing-library/no-node-access -- Hydration must preserve the actual composer DOM. */
 import React from "react";
+import { renderToString } from "react-dom/server.node";
+import { hydrateRoot } from "react-dom/client";
 import {
     render,
     screen,
@@ -378,6 +381,40 @@ describe("MessageInput", () => {
         // Clean up Apollo client to prevent open handles
         await client.clearStore();
         client.stop();
+    });
+
+    it("hydrates without replacing the composer when speech recognition exists only in the browser", async () => {
+        const originalSpeech = window.SpeechRecognition;
+        const originalWebkitSpeech = window.webkitSpeechRecognition;
+        const tree = <MessageInput onSend={mockOnSend} chatId="test-chat-id" />;
+        delete window.SpeechRecognition;
+        delete window.webkitSpeechRecognition;
+        const container = document.createElement("div");
+        container.innerHTML = renderToString(tree);
+        document.body.append(container);
+        const textarea = container.querySelector("textarea");
+        expect(container.querySelector('[title="Voice input"]')).toBeNull();
+        window.webkitSpeechRecognition = jest.fn();
+        const onRecoverableError = jest.fn();
+        let root;
+        try {
+            await act(async () => {
+                root = hydrateRoot(container, tree, { onRecoverableError });
+            });
+            expect(onRecoverableError).not.toHaveBeenCalled();
+            expect(container.querySelector("textarea")).toBe(textarea);
+            expect(
+                container.querySelector('[title="Voice input"]'),
+            ).not.toBeNull();
+        } finally {
+            await act(async () => root?.unmount());
+            container.remove();
+            if (originalSpeech === undefined) delete window.SpeechRecognition;
+            else window.SpeechRecognition = originalSpeech;
+            if (originalWebkitSpeech === undefined)
+                delete window.webkitSpeechRecognition;
+            else window.webkitSpeechRecognition = originalWebkitSpeech;
+        }
     });
 
     describe("Chat input state persistence", () => {
@@ -1131,11 +1168,91 @@ describe("MessageInput", () => {
     });
 
     describe("Button states", () => {
+        it("retains an unconfirmed follow-up across remounts and preserves newer typing", async () => {
+            let confirm;
+            const inject = jest.fn(
+                () =>
+                    new Promise((resolve) => {
+                        confirm = resolve;
+                    }),
+            );
+            const props = {
+                chatId: "follow-up-test",
+                isStreaming: true,
+                onInjectMessage: inject,
+            };
+            const { unmount } = renderMessageInput(props);
+            const input = () => screen.getByPlaceholderText("Send a message");
+            const submit = () =>
+                fireEvent.click(screen.getByTestId("chat-send-button"));
+            fireEvent.change(input(), {
+                target: { value: "finish the article" },
+            });
+            submit();
+            submit();
+            expect(inject).toHaveBeenCalledTimes(1);
+            await act(async () => confirm(false));
+            unmount();
+            renderMessageInput(props);
+            expect(input()).toHaveValue("finish the article");
+            submit();
+            expect(inject.mock.calls[1]).toEqual(inject.mock.calls[0]);
+            fireEvent.change(input(), {
+                target: { value: "a newer instruction" },
+            });
+            await act(async () => confirm(true));
+            expect(input()).toHaveValue("a newer instruction");
+        });
+
+        it("keeps Stop visible and disabled while idle", () => {
+            renderMessageInput();
+            const stop = screen.getByRole("button", { name: "Stop" });
+            expect(stop).toBeDisabled();
+            fireEvent.click(stop);
+            expect(mockOnStopStreaming).not.toHaveBeenCalled();
+        });
+
         it("should show stop button when streaming", () => {
             renderMessageInput({ isStreaming: true });
             const stopButton = screen.getByRole("button", { name: /stop/i });
             expect(stopButton).toBeInTheDocument();
         });
+
+        it.each(["ltr", "rtl"])(
+            "keeps Stop independent of Send and follow-ups (%s)",
+            (direction) => {
+                document.documentElement.dir = direction;
+                try {
+                    const inject = jest.fn(),
+                        stop = jest.fn();
+                    renderMessageInput({
+                        isStreaming: true,
+                        onStopStreaming: stop,
+                        onInjectMessage: inject,
+                    });
+                    const send = screen.getByTestId("chat-send-button");
+                    fireEvent.click(send);
+                    expect(stop).not.toHaveBeenCalled();
+                    fireEvent.change(
+                        screen.getByPlaceholderText("Send a message"),
+                        { target: { value: "أكمل" } },
+                    );
+                    fireEvent.click(send);
+                    expect(inject).toHaveBeenCalledWith(
+                        "أكمل",
+                        expect.any(String),
+                    );
+                    fireEvent.click(send);
+                    expect(stop).not.toHaveBeenCalled();
+                    fireEvent.click(
+                        screen.getByRole("button", { name: "Stop" }),
+                    );
+                    expect(stop).toHaveBeenCalledTimes(1);
+                } finally {
+                    document.documentElement.removeAttribute("dir");
+                }
+            },
+        );
 
         it("should show send button when not streaming", () => {
             renderMessageInput({ isStreaming: false });
@@ -1149,10 +1266,7 @@ describe("MessageInput", () => {
             expect(stopButton).toBeInTheDocument();
             expect(stopButton).not.toBeDisabled(); // Stop button should be enabled
 
-            // Send button itself is part of the stop/send conditional rendering logic
-            // When loading is true, the StopCircle icon is shown, and the button's type is "button"
-            // Its disabled state for submission purposes is handled by the onClick and type change.
-            // The visual "send" button isn't there, but the clickable area (now a stop button) is.
+            expect(screen.getByTestId("chat-send-button")).toBeDisabled();
         });
 
         it("should disable send button when input is empty", () => {
@@ -1526,6 +1640,30 @@ describe("MessageInput", () => {
                 "opacity-50",
             );
             expect(fileButton).toHaveAttribute("title", "Upload files");
+        });
+
+        it("should not fall back to another window's global activeChatId when an explicit empty chatId prop is passed", () => {
+            mockUseGetActiveChatId.mockReturnValue("other-window-chat-id");
+            window.localStorage.setItem(
+                "chat_input_drafts_v1",
+                JSON.stringify({
+                    "other-window-chat-id": "Draft from another window",
+                }),
+            );
+
+            renderMessageInput({ enableRag: true, chatId: "" });
+
+            const input = screen.getByPlaceholderText("Send a message");
+            expect(input).toHaveValue("");
+            const fileButton = screen.getByTestId("file-plus-button");
+            expect(fileButton).toBeDisabled();
+
+            fireEvent.change(input, { target: { value: "Typing locally" } });
+            expect(
+                JSON.parse(window.localStorage.getItem("chat_input_drafts_v1")),
+            ).toEqual({
+                "other-window-chat-id": "Draft from another window",
+            });
         });
     });
 });

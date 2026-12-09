@@ -10,11 +10,22 @@ export async function GET(request) {
             request?.url || "http://localhost/api/colleagues",
         ).searchParams;
         const options = Object.fromEntries(
-            ["query", "offset", "limit", "sort", "status", "access"].map(
-                (key) => [key, params.get(key) || undefined],
-            ),
+            [
+                "query",
+                "offset",
+                "limit",
+                "sort",
+                "status",
+                "access",
+                "group",
+            ].map((key) => [key, params.get(key) || undefined]),
         );
         options.descending = params.get("descending") === "true";
+        if (params.has("recentIds"))
+            options.recentIds = params
+                .get("recentIds")
+                .split(",")
+                .filter(Boolean);
         if (params.has("ids"))
             options.ids = params.get("ids").split(",").filter(Boolean);
         return Response.json(await searchColleagues(user, options), {

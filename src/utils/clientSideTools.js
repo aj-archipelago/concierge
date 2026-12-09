@@ -1117,7 +1117,7 @@ async function readWorkspaceHtmlForCanvas(workspacePath) {
     }
 
     const html = await response.text();
-    if (!html) {
+    if (!html.trim()) {
         throw new Error("Empty file content from workspace");
     }
 
@@ -1702,8 +1702,10 @@ export const CLIENT_SIDE_TOOL_HANDLERS = {
         let description;
 
         if (isArticleFile && articleWorkspacePath) {
+            await readWorkspaceHtmlForCanvas(articleWorkspacePath);
             canvasPayload = {
                 type: "article",
+                fileStatus: "saved",
                 fileHash: fileHash || null,
                 blobPath: blobPath || null,
                 filename: filename,
@@ -1730,6 +1732,17 @@ export const CLIENT_SIDE_TOOL_HANDLERS = {
                       userContextId: user?.contextId || null,
                   })
                 : null;
+            if (
+                !linkedApplet &&
+                !registeredApplet &&
+                !workspacePath &&
+                !fileUrl &&
+                !fileHash
+            ) {
+                throw new Error(
+                    "No saved HTML file resolved. Search FileCollection and open the exact workspacePath or file reference it returns.",
+                );
+            }
             const appletTitle =
                 registeredApplet?.appletName || linkedApplet?.name || filename;
             const resolvedWorkspacePath =
@@ -1744,7 +1757,7 @@ export const CLIENT_SIDE_TOOL_HANDLERS = {
                 linkedApplet?.filePath ||
                 fileUrl;
             const inlineHtml =
-                !registeredApplet && !resolvedFileUrl && resolvedWorkspacePath
+                !registeredApplet && !linkedApplet && resolvedWorkspacePath
                     ? await readWorkspaceHtmlForCanvas(resolvedWorkspacePath)
                     : null;
 
@@ -1814,6 +1827,8 @@ export const CLIENT_SIDE_TOOL_HANDLERS = {
             // workspacePath links the canvas to the workspace file for live updates
             dispatchOpenCanvas(context, {
                 type: "article",
+                newArticle: true,
+                fileStatus: "awaiting-write",
                 fileHash: null,
                 filename: null,
                 title: "Canvas",
@@ -1829,7 +1844,7 @@ export const CLIENT_SIDE_TOOL_HANDLERS = {
             success: true,
             data: {
                 workspacePath,
-                description: `Opened a new story/article in the canvas. Write your article content to the workspace file at **${workspacePath}** using the workspace shell tool. Use this HTML format:
+                description: `Opened an empty article tab awaiting its first write. Write your article content to the workspace file at **${workspacePath}** using the workspace shell tool. Use this HTML format:
 \`\`\`html
 <!DOCTYPE html>
 <html lang="en">

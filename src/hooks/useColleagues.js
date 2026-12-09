@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApolloClient } from "@apollo/client";
 import { SYS_GET_ENTITIES } from "../graphql";
 import axios from "axios";
+import { queueAssistantSave } from "../utils/pendingModelSaves";
 export function useAssistantDirectory({ enabled = true, ...options } = {}) {
     const user = useContext(CurrentUserContext);
     return useQuery({
@@ -66,29 +67,97 @@ export function useAssistant(id) {
 export function useSaveColleague() {
     const client = useQueryClient();
     const apollo = useApolloClient();
-    return useMutation({
+    const updateCachedEntity = (id, values) => {
+        client.setQueriesData({ queryKey: ["colleagues"] }, (page) =>
+            page?.colleagues
+                ? {
+                      ...page,
+                      colleagues: page.colleagues.map((entity) =>
+                          entity.id === id ? { ...entity, ...values } : entity,
+                      ),
+                  }
+                : page,
+        );
+        client.setQueriesData({ queryKey: ["assistant"] }, (entity) =>
+            entity?.id === id ? { ...entity, ...values } : entity,
+        );
+    };
+    const mutation = useMutation({
         mutationFn: async ({ id, ...settings }) =>
             (
                 await (id
                     ? axios.patch(`/api/colleagues/${id}`, settings)
                     : axios.post("/api/colleagues", settings))
             ).data,
-        onSuccess: async () => {
+        onMutate: async ({ id, ...settings }) => {
+            if (!id) return;
+            await Promise.all([
+                client.cancelQueries({ queryKey: ["colleagues"] }),
+                client.cancelQueries({ queryKey: ["assistant"] }),
+            ]);
+            const snapshots = [
+                ...client.getQueriesData({ queryKey: ["colleagues"] }),
+                ...client.getQueriesData({ queryKey: ["assistant"] }),
+            ];
+            updateCachedEntity(id, settings);
+            return { id, snapshots };
+        },
+        onError: (_error, _variables, context) => {
+            // Restore only this assistant, preserving concurrent updates to others.
+            for (const [key, old] of context?.snapshots || []) {
+                client.setQueryData(key, (current) => {
+                    if (current?.colleagues)
+                        return {
+                            ...current,
+                            colleagues: current.colleagues.map((e) =>
+                                e.id === context.id
+                                    ? old?.colleagues?.find(
+                                          (v) => v.id === e.id,
+                                      ) || e
+                                    : e,
+                            ),
+                        };
+                    return current?.id === context.id ? old : current;
+                });
+            }
+        },
+        onSuccess: async (entity, variables) => {
+            if (variables.id && entity) {
+                await Promise.all([
+                    client.cancelQueries({ queryKey: ["colleagues"] }),
+                    client.cancelQueries({ queryKey: ["assistant"] }),
+                ]);
+                updateCachedEntity(variables.id, entity);
+            }
             client.invalidateQueries({ queryKey: ["colleagues"] });
             client.invalidateQueries({ queryKey: ["assistant"] });
             client.invalidateQueries({ queryKey: ["currentUser"] });
             // Chat uses Apollo, not React Query. Evict inactive listings too,
             // so navigating to a chat cannot revive a pre-creation snapshot.
             try {
-                await apollo.refetchQueries({
-                    include: [SYS_GET_ENTITIES],
-                    updateCache(cache) {
-                        cache.evict({ fieldName: "sys_get_entities" });
-                    },
-                });
+                void apollo
+                    .refetchQueries({
+                        include: [SYS_GET_ENTITIES],
+                        updateCache(cache) {
+                            cache.evict({ fieldName: "sys_get_entities" });
+                        },
+                    })
+                    .catch((error) =>
+                        console.warn(
+                            "Could not refresh the chat entity list",
+                            error,
+                        ),
+                    );
             } catch (error) {
                 console.warn("Could not refresh the chat entity list", error);
             }
         },
     });
+    return {
+        ...mutation,
+        mutateAsync: (variables) =>
+            queueAssistantSave(variables.id, () =>
+                mutation.mutateAsync(variables),
+            ),
+    };
 }

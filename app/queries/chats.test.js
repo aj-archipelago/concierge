@@ -17,8 +17,13 @@ import {
     useGetActiveChats,
     useGetChatById,
     useSetActiveChatId,
+    useUpdateActiveChat,
     useUpdateChat,
 } from "./chats";
+import {
+    readWindowPinnedChatId,
+    writeWindowPinnedChatId,
+} from "../../src/utils/windowChatBinding";
 
 describe("mergeOlderChatPage", () => {
     it("prepends older messages without replacing or duplicating visible history", () => {
@@ -1294,5 +1299,76 @@ describe("useSetActiveChatId", () => {
             activeChatId: ids[3],
             recentChatIds: [ids[3], ...ids.slice(0, 3)],
         });
+    });
+});
+
+describe("multi-window chat mutation safety", () => {
+    let queryClient;
+
+    const wrapper = ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+            {children}
+        </QueryClientProvider>
+    );
+
+    beforeEach(() => {
+        queryClient = new QueryClient({
+            defaultOptions: {
+                queries: { retry: false },
+                mutations: { retry: false },
+            },
+        });
+        window.sessionStorage.clear();
+        jest.clearAllMocks();
+    });
+
+    it("respects an explicit chatId passed to useUpdateActiveChat.mutateAsync", async () => {
+        const chatA = "507f1f77bcf86cd799439051";
+        const chatB = "507f1f77bcf86cd799439052";
+        queryClient.setQueryData(["userChatInfo"], {
+            activeChatId: chatB,
+            recentChatIds: [chatB, chatA],
+        });
+        axios.put.mockResolvedValue({
+            data: { _id: chatA, title: "Updated A" },
+        });
+
+        const { result } = renderHook(() => useUpdateActiveChat(), { wrapper });
+
+        await act(async () => {
+            await result.current.mutateAsync({
+                chatId: chatA,
+                title: "Updated A",
+            });
+        });
+
+        expect(axios.put).toHaveBeenCalledWith(`/api/chats/${chatA}`, {
+            title: "Updated A",
+        });
+    });
+
+    it("clears the matching per-window session pin when deleting a chat", async () => {
+        const chatA = "507f1f77bcf86cd799439061";
+        const chatB = "507f1f77bcf86cd799439062";
+        writeWindowPinnedChatId(chatA);
+        queryClient.setQueryData(
+            ["activeChats"],
+            [{ _id: chatA }, { _id: chatB }],
+        );
+        queryClient.setQueryData(["userChatInfo"], {
+            activeChatId: chatA,
+            recentChatIds: [chatA, chatB],
+        });
+        axios.delete.mockResolvedValue({
+            data: { activeChatId: chatB, recentChatIds: [chatB] },
+        });
+
+        const { result } = renderHook(() => useDeleteChat(), { wrapper });
+
+        await act(async () => {
+            await result.current.mutateAsync({ chatId: chatA });
+        });
+
+        expect(readWindowPinnedChatId()).toBeNull();
     });
 });

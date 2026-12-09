@@ -117,7 +117,9 @@ describe("generated app cover renewal", () => {
                 ],
             }),
         });
-        expect(fetchAllowedBlobUrl).toHaveBeenLastCalledWith(freshUrl, {});
+        expect(fetchAllowedBlobUrl).toHaveBeenLastCalledWith(freshUrl, {
+            signal: expect.any(AbortSignal),
+        });
         expect(response.headers.get("cache-control")).toBe(
             "private, max-age=300",
         );

@@ -4,102 +4,155 @@ import { getCurrentUser } from "../utils/auth";
 import { buildWorkspacePromptVariables } from "../utils/llm-file-utils.js";
 import { executeRunWorkspacePrompt } from "../utils/run-workspace-prompt.js";
 import { listAppletRegistry } from "../canvas-applets/registry";
+import {
+    APPLET_IDEA_RECIPES,
+    HOME_PAGE_RECIPES,
+    selectAppletIdeaRecipes,
+    selectHomePageRecipes,
+} from "../../../src/content/homePageRecipes.js";
 
-// Concise summary of what a Concierge home page can actually do, so the model
-// only suggests ideas achievable with the agent's real capabilities.
-const CONCIERGE_CAPABILITIES = `A Concierge home page is an interactive tool that runs inside Concierge and can call its AI agent. Through the agent it can: hold multi-turn conversations; search the web and return cited answers; summarise and extract from documents, articles, and transcripts; translate between languages; transcribe audio and video; generate and edit images, video, music, and speech; analyse images and uploaded files; write and edit long-form content; run code and lightweight data analysis; call the user's connected tools and data sources; read and write the user's files; and surface results from scheduled automations. Home pages render as interactive dashboards, forms, feeds, and tools.`;
+const UNSUPPORTED_LIVE_FEED_RE =
+    /\b(?:real-?time\s+newsroom\s+analytics|live\s+(?:audience\s+)?metrics|live\s+weather\s+api|outlook\s+calendar\s+sync|live\s+stock\s+ticker)\b/i;
 
-const SYSTEM_PROMPT = `You generate concise home page ideas for Concierge, a configurable AI workspace.
+function normalizePersonalizedSuggestions(parsed, { scope = "home" } = {}) {
+    if (!Array.isArray(parsed)) return null;
 
-${CONCIERGE_CAPABILITIES}
+    const recipes =
+        scope === "applet" ? APPLET_IDEA_RECIPES : HOME_PAGE_RECIPES;
+    const selectRecipes =
+        scope === "applet" ? selectAppletIdeaRecipes : selectHomePageRecipes;
 
-Return only a valid JSON array of exactly 4 strings. Each string is a short, specific home page description (8–12 words).
-
-Tailor suggestions to the user's stated work, interests, and available tools. Consider the user's existing applets as hints about their role and interests.
-
-Rules:
-- Return ONLY a JSON array, no markdown, no explanation.
-- Only suggest ideas that are realistically achievable with the capabilities described above.
-- Each suggestion must be distinct and actionable.
-- Be specific and vivid, not generic (e.g. not just "news dashboard").
-- Examples of good style: "Breaking news tracker with live updates and source highlights", "Daily briefing with top stories, weather, and my schedule"`;
-
-function extractSuggestions(raw) {
-    if (!raw) return null;
-    const candidate = raw
-        .trim()
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/\s*```$/i, "")
-        .trim();
-    try {
-        const parsed = JSON.parse(candidate);
-        if (
-            Array.isArray(parsed) &&
-            parsed.every((s) => typeof s === "string")
-        ) {
-            return parsed.slice(0, 4);
-        }
-    } catch {
-        // ignore
+    // Backwards-compatible support if the model returns catalog recipe IDs.
+    const recipeIds = new Set(recipes.map((recipe) => recipe.id));
+    if (
+        parsed.length > 0 &&
+        parsed.every((item) => typeof item === "string" && recipeIds.has(item))
+    ) {
+        return selectRecipes(parsed, 4).map((recipe) => recipe.prompt);
     }
-    return null;
+
+    const customPrompts = [];
+    const seen = new Set();
+    for (const item of parsed) {
+        const text =
+            typeof item === "string"
+                ? item.trim()
+                : typeof item?.prompt === "string"
+                  ? item.prompt.trim()
+                  : "";
+        if (!text) continue;
+        // If a known recipe ID was mixed into an array, map it cleanly.
+        if (recipeIds.has(text)) {
+            const recipePrompt = recipes.find((r) => r.id === text)?.prompt;
+            if (recipePrompt && !seen.has(recipePrompt.toLowerCase())) {
+                seen.add(recipePrompt.toLowerCase());
+                customPrompts.push(recipePrompt);
+            }
+            continue;
+        }
+        if (
+            text.length < 18 ||
+            text.length > 170 ||
+            UNSUPPORTED_LIVE_FEED_RE.test(text)
+        ) {
+            continue;
+        }
+        const key = text.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        customPrompts.push(text);
+        if (customPrompts.length >= 4) break;
+    }
+
+    if (customPrompts.length === 0) return null;
+    const fallbacks = selectRecipes([], 8).map((r) => r.prompt);
+    for (const fallback of fallbacks) {
+        if (customPrompts.length >= 4) break;
+        if (!seen.has(fallback.toLowerCase())) {
+            seen.add(fallback.toLowerCase());
+            customPrompts.push(fallback);
+        }
+    }
+    return customPrompts.slice(0, 4);
 }
 
-export async function GET() {
+export async function GET(request) {
+    const user = await getCurrentUser();
+    if (!user?._id) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const searchParams = request?.url
+        ? new URL(request.url).searchParams
+        : null;
+    const language = searchParams?.get("language") === "ar" ? "ar" : "en";
+    const scope = searchParams?.get("scope") === "applet" ? "applet" : "home";
+    const isAppletScope = scope === "applet";
+    const recipes = isAppletScope ? APPLET_IDEA_RECIPES : HOME_PAGE_RECIPES;
+    const selectRecipes = isAppletScope
+        ? selectAppletIdeaRecipes
+        : selectHomePageRecipes;
+
+    let suggestions = null;
     try {
-        const user = await getCurrentUser();
-        if (!user?._id) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401 },
-            );
-        }
-
-        let appletContext = "";
-        try {
-            const { applets } = await listAppletRegistry(user);
-            const names = (applets || [])
-                .filter((a) => a.version === 2)
-                .slice(0, 10)
-                .map((a) => a.name)
-                .filter(Boolean);
-            if (names.length > 0) {
-                appletContext = `\n\nThe user already has these applets: ${names.join(", ")}.`;
-            }
-        } catch {
-            // non-fatal
-        }
-
+        const { applets } = await listAppletRegistry(user);
+        const appContext = (applets || [])
+            .filter((a) => a.version === 2)
+            .slice(0, 10)
+            .map((a) => ({
+                name: a.name,
+                description: a.app?.description || undefined,
+                tags: Array.isArray(a.app?.tags)
+                    ? a.app.tags.slice(0, 4)
+                    : undefined,
+            }))
+            .filter((a) => a.name);
+        const systemPrompt = isAppletScope
+            ? `You inspire users to dream up interactive apps in Concierge — an AI-powered creative dreamscape.
+Craft 4 vivid, concise, one-sentence app ideas (45–130 characters each) tailored to this user's interests and existing apps in ${language === "ar" ? "Arabic" : "English"}.
+Make them feel imaginative, tactile, and inspiring — NOT generic school worksheets or dry corporate boilerplate!
+Include a delightful mix of interactive visual worlds, creative studios, playful micro-tools, and practical AI/data workflows powered by real browser craft (Canvas/SVG/Web Audio/animations), pasted/uploaded inputs, ConciergeSDK.models.executePrompt, ConciergeSDK.agent.chat, ConciergeSDK.media, or ConciergeSDK.data.
+Never suggest unverified live third-party feeds (no live newsroom analytics, weather APIs, or external calendar sync).
+Return ONLY a JSON array of 4 strings.`
+            : `You inspire users to imagine a magical, personal custom Home page in Concierge — an AI-powered creative dreamscape.
+Craft 4 vivid, concise, one-sentence Home page ideas (45–130 characters each) tailored to this user's interests and existing apps in ${language === "ar" ? "Arabic" : "English"}.
+Make them feel imaginative, tactile, and inspiring — NOT dry corporate boilerplate!
+Include a delightful mix:
+- 1–2 atmospheric or interactive visual launchers/worlds that open Concierge spaces (Chat, Write, Media, Files, Applets) or the user's own apps via ConciergeSDK.navigation.open()
+- 2–3 creative, playful, or deeply useful AI/visual studios powered by real browser creativity (Canvas/SVG/animations), pasted/uploaded inputs, ConciergeSDK.models.executePrompt, ConciergeSDK.agent.chat, ConciergeSDK.media, or ConciergeSDK.data.
+Never suggest unverified live third-party feeds (no live newsroom analytics, weather APIs, or external calendar sync).
+Return ONLY a JSON array of 4 strings.`;
         const variables = await buildWorkspacePromptVariables({
-            systemPrompt: SYSTEM_PROMPT,
-            prompt: `Generate 4 home page suggestions for this user.${appletContext}`,
+            systemPrompt,
+            prompt: JSON.stringify({
+                language,
+                scope,
+                assistantName: user.aiName || "Concierge",
+                existingApps: appContext,
+                inspirations: recipes.map((r) => r.prompt),
+            }),
             includeUserGlobal: true,
-            userContextId: user?.contextId || null,
-            userContextKey: user?.contextKey || null,
+            userContextId: user.contextId || null,
+            userContextKey: user.contextKey || null,
         });
-
         const { response } = await executeRunWorkspacePrompt({
             graphqlClient: getClient(),
             variables,
             fetchPolicy: "no-cache",
         });
-
         const raw = response?.data?.run_workspace_prompt?.result;
-        const suggestions = extractSuggestions(raw);
-
-        if (!suggestions) {
-            return NextResponse.json(
-                { error: "Failed to parse suggestions" },
-                { status: 500 },
-            );
-        }
-
-        return NextResponse.json({ suggestions });
-    } catch (error) {
-        console.error("Error generating home page suggestions:", error);
-        return NextResponse.json(
-            { error: "Internal server error" },
-            { status: 500 },
+        const parsed = JSON.parse(
+            raw
+                ?.trim()
+                .replace(/^```(?:json)?\s*/i, "")
+                .replace(/\s*```$/i, ""),
         );
+        suggestions = normalizePersonalizedSuggestions(parsed, { scope });
+    } catch {
+        // Personalization is optional. Always offer wondrous curated inspirations.
     }
+    return NextResponse.json({
+        suggestions:
+            suggestions || selectRecipes([], 4).map((recipe) => recipe.prompt),
+    });
 }

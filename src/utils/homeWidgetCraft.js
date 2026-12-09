@@ -1,8 +1,12 @@
+import { GENERATED_HTML_DESIGN_GUIDE } from "./generatedHtmlDesign.js";
+
 export const HOME_WIDGET_VISUAL_RULES = `
 HOME WIDGET DESIGN CONTRACT:
-Build a useful Home Screen widget with one clear purpose. It lives in a 320px-tall iframe, between 360px and 560px wide, and may be narrower on a phone. Keep its main action and useful content visible without page scrolling.
+These form-factor rules apply only to the Home widget, never the full report or applet. Visual choices remain defaults; preserve the user's template or explicit design rules within the tile's physical dimensions.
+Build a useful Home Screen widget with one clear purpose. It lives in a 320px-tall iframe, between 280px and 560px wide. Keep its main action and useful content visible without page scrolling.
 
 LAYOUT AND HIERARCHY:
+- The host already displays the app name and actions above the iframe. Start with useful content or an input; omit duplicate app branding, toolbars and navigation.
 - One calm full-bleed surface, 16–20px padding, consistent spacing, and one focal point. Avoid nested cards, decorative headers, taglines, badges and oversized product names.
 - Use a system font with a restrained type scale: 13–14px for secondary labels, 16px for inputs and controls, 20–28px for the primary heading. A real data value can be 36–56px. Body weight 400–500; headings and selected controls 600–700. Do not make every string large and bold.
 - The empty state should expose the useful action immediately. For a writing tool, make the story input the main area and show results only after generation. Do not reserve a large empty results panel. Omit generic Ready badges, instructional filler, publication disclaimers and boilerplate footers.
@@ -16,7 +20,8 @@ LIGHT AND DARK:
 - Empty, loading, error and result states retain the composition and fit the same tile.
 `;
 
-export const HOME_WIDGET_FORM_FACTOR_RULES = `${HOME_WIDGET_VISUAL_RULES}
+export const HOME_WIDGET_FORM_FACTOR_RULES = `${GENERATED_HTML_DESIGN_GUIDE}
+${HOME_WIDGET_VISUAL_RULES}
 ENGLISH AND ARABIC / RTL:
 - Translate all interface strings, placeholders, labels and statuses using an en/ar dictionary. Get the language from ConciergeSDK.locale.getLanguage() or document.documentElement.lang. Read direction from ConciergeSDK.locale.getDirection() or document.documentElement.dir.
 - Apply the initial language before first paint and listen for the document's concierge-locale-change event (event.detail.language/direction) to update the visible copy and direction in place.
@@ -58,9 +63,9 @@ OPTIONAL IMAGERY (only when it helps the applet):
 
 export const AUTOMATION_HOME_WIDGET_RULES = `${HOME_WIDGET_VISUAL_RULES}
 - Render report copy in the requested language with the matching document dir. Use logical CSS for RTL. This report is static HTML: no SDK calls, scripts, interactive forms, or locale event handlers.
-- widgetHtml keeps the same facts as html. Show a compact useful summary, not a shrunk article.`;
+- widgetHtml keeps the same facts as html, but selects only a useful subset: normally the lead and 2–3 short supporting facts. Budget for the narrowest 280px × 320px frame, not only the wide tile. Keep any qualifications needed to understand the selected facts; leave the remaining stories and detail in the full report. Reduce the number of items before reducing readable type. Do not repeat every paragraph of the full report or hide overflow to make the tile appear to fit.`;
 
 export const HOME_WIDGET_USER_REMINDER =
-    "Build a calm, useful 320px-tall widget with readable hierarchy and visible controls at 360px and 560px widths. Translate its UI to Arabic and support RTL plus light/dark themes. Use the same spacing and controls across themes. Preserve real SDK behavior; handle empty, loading and error states.";
+    "Build a calm, useful 320px-tall widget with readable hierarchy and visible controls at 280px, 360px and 560px widths. Translate its UI to Arabic and support RTL plus light/dark themes. Use the same spacing and controls across themes. Preserve real SDK behavior; handle empty, loading and error states.";
 
 export const WIDGET_FROM_FULL_PROMPT = `Create a focused Home widget version of this applet. ${HOME_WIDGET_USER_REMINDER} Return a complete self-contained HTML document with plain inline CSS.`;

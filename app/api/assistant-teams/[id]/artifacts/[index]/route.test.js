@@ -82,3 +82,24 @@ it("refuses bytes changed after the recorded review", async () => {
     });
     expect((await get()).status).toBe(409);
 });
+
+it("opens reviewed HTML in an isolated browser tab and still checks the saved hash", async () => {
+    const preview = () =>
+        GET(new Request("http://localhost/artifact?preview=1"), {
+            params: Promise.resolve({ id, index: "0" }),
+        });
+    const response = await preview();
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(response.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts",
+    );
+    expect(response.headers.get("content-security-policy")).not.toContain(
+        "allow-same-origin",
+    );
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(await response.text()).toBe(bytes.toString());
+    colleagueRequest.mockResolvedValue({
+        base64: Buffer.from("changed").toString("base64"),
+    });
+    expect((await preview()).status).toBe(409);
+});

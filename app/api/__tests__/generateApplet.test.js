@@ -151,6 +151,187 @@ describe("generate-applet API", () => {
         expect(mockQuery).not.toHaveBeenCalled();
     });
 
+    test("blocks unavailable home data before generation and offers supported alternatives", async () => {
+        mockQuery.mockResolvedValueOnce({
+            data: {
+                run_workspace_prompt: {
+                    result: JSON.stringify({
+                        status: "needs-input",
+                        reason: "No audience analytics API is connected.",
+                        alternatives: ["csv"],
+                    }),
+                },
+            },
+        });
+        const events = await readGenerateAppletEvents(
+            await POST(
+                createRequest({
+                    prompt: "Real-time newsroom analytics",
+                    purpose: "home-page",
+                }),
+            ),
+        );
+        expect(mockQuery).toHaveBeenCalledTimes(1);
+        expect(events).toContainEqual({
+            event: "error",
+            data: expect.objectContaining({
+                code: "HOME_PAGE_NEEDS_INPUT",
+                alternatives: expect.arrayContaining([
+                    "Explore an uploaded audience CSV with filters, totals, and charts",
+                ]),
+            }),
+        });
+        expect(events.some((e) => e.event === "complete")).toBe(false);
+    });
+
+    test("reviews generated home HTML before emitting completion", async () => {
+        const ready = {
+            data: {
+                run_workspace_prompt: {
+                    result: JSON.stringify({
+                        status: "ready",
+                        plan: "Upload CSV and chart its rows in the browser",
+                    }),
+                },
+            },
+        };
+        mockQuery
+            .mockResolvedValueOnce(ready)
+            .mockResolvedValueOnce({
+                data: {
+                    run_workspace_prompt: { result: "test-subscription-id" },
+                },
+            })
+            .mockResolvedValueOnce(ready);
+        const events = await readGenerateAppletEvents(
+            await POST(
+                createRequest({
+                    prompt: "Chart a CSV I upload",
+                    purpose: "home-page",
+                }),
+            ),
+        );
+        expect(mockQuery).toHaveBeenCalledTimes(3);
+        const reviewRequest = JSON.parse(
+            JSON.parse(
+                mockQuery.mock.calls[2][0].variables.chatHistory[1].content[0],
+            ).text,
+        );
+        expect(reviewRequest.html).toContain("<html>");
+        expect(reviewRequest.plan).toContain("Upload CSV");
+        expect(events.at(-1).event).toBe("complete");
+        expect(mockQuery.mock.calls[1][0].variables.reasoningEffort).toBe(
+            "high",
+        );
+    });
+
+    test("supports creative starfield home launchers with ConciergeSDK.navigation.open and skipClarification bypass", async () => {
+        const starfieldHtml =
+            '<html><body><canvas id="stars"></canvas><script>ConciergeSDK.navigation.open("/chat")</script></body></html>';
+        mockSseState.subscriptionHtml = starfieldHtml;
+        mockQuery
+            .mockResolvedValueOnce({
+                data: {
+                    run_workspace_prompt: { result: "test-subscription-id" },
+                },
+            })
+            .mockResolvedValueOnce({
+                data: {
+                    run_workspace_prompt: {
+                        result: JSON.stringify({
+                            status: "ready",
+                            plan: "Interactive Canvas starfield opening Concierge menus via ConciergeSDK.navigation.open",
+                        }),
+                    },
+                },
+            });
+
+        const events = await readGenerateAppletEvents(
+            await POST(
+                createRequest({
+                    prompt: "A mind-bogglingly beautiful starfield with clickable planets opening Concierge menus",
+                    purpose: "home-page",
+                    skipClarification: true,
+                }),
+            ),
+        );
+
+        expect(events.at(-1)).toEqual({
+            event: "complete",
+            data: expect.objectContaining({
+                html: expect.stringContaining(
+                    'ConciergeSDK.navigation.open("/chat")',
+                ),
+            }),
+        });
+        const genSystem = JSON.parse(
+            mockQuery.mock.calls[0][0].variables.chatHistory[0].content[0],
+        ).text;
+        expect(genSystem).toContain("ConciergeSDK.navigation.open(path)");
+        expect(genSystem).toContain("/chat");
+        const reviewSystem = JSON.parse(
+            mockQuery.mock.calls[1][0].variables.chatHistory[0].content[0],
+        ).text;
+        expect(reviewSystem).toContain("ConciergeSDK.navigation.open");
+    });
+
+    test.each(["blocked", "malformed", "failed"])(
+        "never completes a home page when final review is %s",
+        async (failure) => {
+            mockQuery
+                .mockResolvedValueOnce({
+                    data: {
+                        run_workspace_prompt: {
+                            result: JSON.stringify({
+                                status: "ready",
+                                plan: "Use uploaded CSV",
+                            }),
+                        },
+                    },
+                })
+                .mockResolvedValueOnce({
+                    data: {
+                        run_workspace_prompt: {
+                            result: "test-subscription-id",
+                        },
+                    },
+                });
+            if (failure === "failed") {
+                mockQuery
+                    .mockRejectedValueOnce(new Error("Unavailable"))
+                    .mockRejectedValueOnce(new Error("Unavailable"));
+            } else
+                mockQuery.mockResolvedValueOnce({
+                    data: {
+                        run_workspace_prompt: {
+                            result:
+                                failure === "malformed"
+                                    ? "yes"
+                                    : JSON.stringify({
+                                          status: "needs-input",
+                                          reason: "This page has no working input.",
+                                          alternatives: ["csv", "invented"],
+                                      }),
+                        },
+                    },
+                });
+            const events = await readGenerateAppletEvents(
+                await POST(
+                    createRequest({
+                        prompt: "Chart my CSV",
+                        purpose: "home-page",
+                    }),
+                ),
+            );
+            expect(events.some((e) => e.event === "complete")).toBe(false);
+            expect(events.at(-1).data.code).toBe(
+                failure === "blocked"
+                    ? "HOME_PAGE_NEEDS_INPUT"
+                    : "HOME_PAGE_REVIEW_FAILED",
+            );
+        },
+    );
+
     test.each([undefined, "widget"])(
         "flags unexpected Source Q&A use without retrying (%s)",
         async (formFactor) => {
@@ -207,7 +388,7 @@ describe("generate-applet API", () => {
         expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
-    test("prefers the cortex-default-coding model group for applet generation when the default model is weaker", async () => {
+    test("always routes applet generation to cortex-default-coding with high reasoning effort", async () => {
         const res = await POST(createRequest({ prompt: "A calculator" }));
         const data = await readGenerateAppletResult(res);
 
@@ -216,7 +397,7 @@ describe("generate-applet API", () => {
             expect.objectContaining({
                 variables: expect.objectContaining({
                     model: "cortex-default-coding",
-                    reasoningEffort: "low",
+                    reasoningEffort: "high",
                 }),
             }),
         );
@@ -263,7 +444,7 @@ describe("generate-applet API", () => {
         expect(mockQuery).toHaveBeenCalledWith(
             expect.objectContaining({
                 variables: expect.objectContaining({
-                    reasoningEffort: "medium",
+                    reasoningEffort: "high",
                 }),
             }),
         );
@@ -437,7 +618,7 @@ describe("generate-applet API", () => {
             expect.objectContaining({
                 variables: expect.objectContaining({
                     model: "cortex-default-coding",
-                    reasoningEffort: "low",
+                    reasoningEffort: "high",
                 }),
             }),
         );
@@ -475,7 +656,7 @@ describe("generate-applet API", () => {
             expect.objectContaining({
                 variables: expect.objectContaining({
                     model: "cortex-default-coding",
-                    reasoningEffort: "low",
+                    reasoningEffort: "high",
                 }),
             }),
         );
@@ -593,5 +774,17 @@ describe("generate-applet API", () => {
                 error: "Applet generation completed without HTML. Retried once.",
             },
         });
+    });
+
+    test("emits generating status event for standard initial applet creation", async () => {
+        const events = await readGenerateAppletEvents(
+            await POST(createRequest({ prompt: "A sound garden visualizer" })),
+        );
+
+        expect(events).toContainEqual({
+            event: "status",
+            data: { stage: "generating" },
+        });
+        expect(events.at(-1).event).toBe("complete");
     });
 });

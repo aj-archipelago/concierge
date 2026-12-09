@@ -31,10 +31,17 @@ describe("transcribe model routing", () => {
         const {
             TRANSCRIBE,
             TRANSCRIBE_MAI_15,
+            TRANSCRIBE_MAI_2,
             TRANSCRIBE_XAI,
             TRANSCRIBE_XAI_GEMINI,
         } = await import("../graphql.mjs");
 
+        expect(getTranscribeQueryForModelOption("MAI-Transcribe-2")).toBe(
+            TRANSCRIBE_MAI_2,
+        );
+        expect(getTranscribeQueryForModelOption("MAI Transcribe 2")).toBe(
+            TRANSCRIBE_MAI_2,
+        );
         expect(getTranscribeQueryForModelOption("MAI-Transcribe-1.5")).toBe(
             TRANSCRIBE_MAI_15,
         );
@@ -58,6 +65,8 @@ describe("transcribe model routing", () => {
         for (const file of ["jobs/graphql.mjs", "src/graphql.js"]) {
             const src = read(file);
 
+            expect(src).toMatch(/TRANSCRIBE_MAI_2\s*=\s*gql`/);
+            expect(src).toMatch(/transcribe_mai_2\(/);
             expect(src).toMatch(/TRANSCRIBE_MAI_15\s*=\s*gql`/);
             expect(src).toMatch(/transcribe_mai_15\(/);
             expect(src).toMatch(/TRANSCRIBE_XAI_GEMINI\s*=\s*gql`/);

@@ -21,6 +21,10 @@ jest.mock("../models/applet", () => ({
     },
 }));
 
+jest.mock("../applet/agent-admission.js", () => ({
+    getAgentAdmission: () => ({ acquire: async () => async () => {} }),
+}));
+
 const Applet = require("../models/applet").default;
 
 function mockSuspension(applet) {

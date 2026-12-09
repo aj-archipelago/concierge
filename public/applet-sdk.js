@@ -242,7 +242,7 @@
      */
     function _getAppletId() {
         var meta = document.querySelector('meta[name="applet-id"]');
-        if (meta && meta.content) {
+        if (meta && /^[0-9a-f]{24}$/i.test(meta.content)) {
             return meta.content;
         }
         return null;
@@ -442,9 +442,23 @@
         });
     }
 
-    function _sleep(ms) {
-        return new Promise(function (resolve) {
-            window.setTimeout(resolve, ms);
+    function _sleep(ms, signal) {
+        return new Promise(function (resolve, reject) {
+            var timer;
+            function abort() {
+                window.clearTimeout(timer);
+                signal.removeEventListener("abort", abort);
+                reject(new DOMException("Request aborted", "AbortError"));
+            }
+            if (signal && signal.aborted) {
+                abort();
+                return;
+            }
+            timer = window.setTimeout(function () {
+                if (signal) signal.removeEventListener("abort", abort);
+                resolve();
+            }, ms);
+            if (signal) signal.addEventListener("abort", abort, { once: true });
         });
     }
 
@@ -488,7 +502,9 @@
 
         function shouldRetry(res, attempt) {
             return (
-                attempt < retries && (res.status === 429 || res.status === 503)
+                attempt < retries &&
+                (res.status === 429 || res.status === 503) &&
+                (_retryAfterMs(res) == null || _retryAfterMs(res) <= 30000)
             );
         }
 
@@ -505,9 +521,11 @@
                         retryAfter != null
                             ? retryAfter
                             : baseDelayMs * Math.pow(2, attempt);
-                    return _sleep(delay).then(function () {
-                        return attemptFetch(attempt + 1);
-                    });
+                    return _sleep(delay, options && options.signal).then(
+                        function () {
+                            return attemptFetch(attempt + 1);
+                        },
+                    );
                 }
                 return _apiError(res, fallback);
             });
@@ -1680,7 +1698,7 @@
              * @param {string} [options.fileId]
              * @param {string} [options.language]
              * @param {string} [options.responseFormat] "vtt", "formatted", or "text"
-             * @param {string} [options.modelOption] Optional override; omit for server defaults (xAI + Gemini when enabled; Gemini for YouTube).
+             * @param {string} [options.modelOption] Optional override; omit for the configured default transcription model, otherwise xAI + Gemini when enabled (Gemini for YouTube).
              * Word timing may return per-word VTT cues or inline time tags; render them visibly when requested.
              * @returns {Promise<{taskId: string, jobId?: string}>}
              */

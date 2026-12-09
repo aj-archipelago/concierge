@@ -14,7 +14,11 @@ import ReactTimeAgo from "react-time-ago";
 import { useQueryClient } from "@tanstack/react-query";
 import { convertMessageToMarkdown } from "../../../src/components/chat/ChatMessage";
 import { LanguageContext } from "../../../src/contexts/LanguageProvider";
-import AutomationHtmlFrame from "../../../src/components/automations/AutomationHtmlFrame";
+import HomeAutomationReport from "./HomeAutomationReport";
+import {
+    getAutomationReport,
+    getAutomationReportUpdatedAt,
+} from "../../../src/utils/homeAutomationReport";
 import Loader from "../../components/loader";
 import { useAddChat } from "../../queries/chats";
 import { useRegenerateDigestBlock } from "../../queries/digest";
@@ -96,7 +100,10 @@ export default function DigestBlock({
                 );
             }
             toast.success(t("Task started. Its report will appear here."));
-            queryClient.invalidateQueries({ queryKey: ["currentUserDigest"] });
+            await queryClient.invalidateQueries({
+                queryKey: ["currentUserDigest"],
+            });
+            setIsRunning(false);
         } catch (error) {
             toast.error(
                 error.message ||
@@ -138,11 +145,13 @@ export default function DigestBlock({
     };
 
     const automationUpdatedAt = isAutomation
-        ? block?.automationRun?.completedAt || block?.automationRun?.createdAt
+        ? getAutomationReportUpdatedAt(block)
         : null;
     const updatedAt = isAutomation ? automationUpdatedAt : block.updatedAt;
     const canFullscreen = Boolean(
-        (isAutomation && getAutomationId(block) && block?.automationRun) ||
+        (isAutomation &&
+            getAutomationId(block) &&
+            (getAutomationReport(block) || block?.automationRun)) ||
             (!isAutomation && block.content),
     );
 
@@ -338,11 +347,6 @@ function DisabledWarning({ automationId, onEnabled, t }) {
 export function FullscreenBlock({ block, onClose }) {
     const { t } = useTranslation();
     const isAutomation = isAutomationBlock(block);
-    const run = isAutomation ? block?.automationRun : null;
-    const automationId = getAutomationId(block);
-    const showHtml = Boolean(
-        isAutomation && automationId && run?.hasHtmlOutput,
-    );
     return (
         <HomeFullscreenDialog
             title={t(getBlockTitle(block), {
@@ -350,16 +354,8 @@ export function FullscreenBlock({ block, onClose }) {
             })}
             onClose={onClose}
         >
-            {showHtml ? (
-                <AutomationHtmlFrame
-                    automationId={automationId}
-                    taskId={run.taskId}
-                    cacheVersion={
-                        run.updatedAt || run.completedAt || run.createdAt
-                    }
-                    title={getBlockTitle(block)}
-                    className="min-h-0 flex-1"
-                />
+            {isAutomation ? (
+                <HomeAutomationReport block={block} variant="full" />
             ) : (
                 <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6">
                     <div className="mx-auto max-w-3xl text-sm">
@@ -377,70 +373,7 @@ function BlockContent({ block }) {
     const { data: task } = useTask(isAutomation ? null : block?.taskId);
 
     if (isAutomation) {
-        if (block.automationMissing) {
-            return (
-                <div className="px-3 py-2 text-red-500">
-                    {t(
-                        "This task is no longer available. You can remove this card from Home.",
-                    )}
-                </div>
-            );
-        }
-
-        const run = block.automationRun;
-        if (!run) {
-            return (
-                <div className="px-3 py-2 text-gray-500 dark:text-gray-400">
-                    {t(
-                        "No report yet. It will appear here after the task runs.",
-                    )}
-                </div>
-            );
-        }
-        if (run.status === "pending" || run.status === "in_progress") {
-            return (
-                <div className="text-gray-500 dark:text-gray-400 flex items-center gap-4 m-2">
-                    <Loader />
-                    {t("Running...")}
-                </div>
-            );
-        }
-        if (run.status === "failed") {
-            return (
-                <div className="px-3 py-2 text-red-500">
-                    {t("Last run failed.")}
-                </div>
-            );
-        }
-        if (run.hasHtmlOutput) {
-            return (
-                <AutomationHtmlFrame
-                    automationId={getAutomationId(block)}
-                    taskId={run.taskId}
-                    variant="widget"
-                    cacheVersion={
-                        run.updatedAt || run.completedAt || run.createdAt
-                    }
-                    title={getBlockTitle(block)}
-                    className="h-full min-h-0 rounded-none"
-                />
-            );
-        }
-        if (run.summary) {
-            return (
-                <div className="h-full overflow-auto px-3 py-2">
-                    {convertMessageToMarkdown({
-                        payload: run.summary,
-                        tool: run.tool,
-                    })}
-                </div>
-            );
-        }
-        return (
-            <div className="px-3 py-2 text-gray-500 dark:text-gray-400">
-                {t("No output yet.")}
-            </div>
-        );
+        return <HomeAutomationReport block={block} />;
     }
 
     if (
@@ -457,7 +390,7 @@ function BlockContent({ block }) {
 
     if (task?.status === "failed" && !block.content) {
         return (
-            <div className="text-red-500">
+            <div className="text-red-600 dark:text-red-400">
                 {t("Couldn't update this report.")}{" "}
                 {task.statusText || task.error}
             </div>
@@ -468,5 +401,17 @@ function BlockContent({ block }) {
         return t("digest_block_no_content");
     }
 
-    return convertMessageToMarkdown(JSON.parse(block.content));
+    return (
+        <>
+            {task?.status === "failed" && (
+                <p
+                    role="status"
+                    className="mb-3 text-sm text-amber-700 dark:text-amber-300"
+                >
+                    {t("Latest refresh failed. Showing the previous report.")}
+                </p>
+            )}
+            {convertMessageToMarkdown(JSON.parse(block.content))}
+        </>
+    );
 }

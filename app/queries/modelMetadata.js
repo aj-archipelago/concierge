@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useApolloClient } from "@apollo/client";
 import { SYS_MODEL_METADATA } from "../../src/graphql";
+import { resolveCatalogModelId } from "../../src/utils/modelCatalog";
 export { isSelectableMediaModel } from "../../src/utils/mediaModelCatalog.js";
 
 /**
@@ -81,27 +82,19 @@ export function useMediaModels() {
 }
 
 /**
- * Resolve a stored model ID to a valid one: returns the original if it still
- * exists, follows a redirect if one is defined, or falls back to the default.
+ * Resolve a stored model ID to a valid one: follows configured redirects and otherwise preserves the original.
+ * Only an absent selection falls back to the default.
  * Works for any model category (agent, chat, etc.).
  */
 export function resolveModelId(modelId, models, redirects) {
     if (!models || models.length === 0) return modelId;
 
-    // Check if model exists directly
-    if (modelId && models.some((m) => m.modelId === modelId)) {
-        return modelId;
-    }
-
-    // Check redirects
-    const redirected = redirects?.[modelId];
-    if (redirected && models.some((m) => m.modelId === redirected)) {
-        return redirected;
-    }
-
-    // Return default agent model
-    const defaultModel = models.find((m) => m.isDefault);
-    return defaultModel?.modelId || models[0]?.modelId || modelId;
+    if (modelId) return resolveCatalogModelId(modelId, redirects);
+    return (
+        models.find((m) => m.isDefault)?.modelId ||
+        models[0]?.modelId ||
+        modelId
+    );
 }
 
 function normalizeText(value) {
@@ -156,100 +149,18 @@ function inferProvider(modelOrId) {
     return explicitProvider || null;
 }
 
-function inferModelFamily(modelOrId) {
-    const text = getModelSearchText(modelOrId);
-    const families = [
-        "opus",
-        "sonnet",
-        "haiku",
-        "gpt",
-        "gemini",
-        "grok",
-        "kimi",
-        "llama",
-        "mistral",
-        "deepseek",
-    ];
-
-    return families.find((family) => text.includes(family)) || null;
-}
-
-function versionParts(model) {
-    const text = getModelSearchText(model);
-    return (text.match(/\d+/g) || []).map((part) => Number(part));
-}
-
-function compareVersionParts(a, b) {
-    const left = versionParts(a);
-    const right = versionParts(b);
-    const length = Math.max(left.length, right.length);
-
-    for (let index = 0; index < length; index += 1) {
-        const diff = (left[index] || 0) - (right[index] || 0);
-        if (diff !== 0) return diff;
-    }
-
-    return getModelSearchText(a).localeCompare(getModelSearchText(b));
-}
-
-/**
- * Resolve the chat send model against the current agent model picker options.
- *
- * Stale saved models should not be sent back to Cortex. Prefer exact matches,
- * then Cortex-provided redirects, then the newest accepted model from the same
- * provider and family, and finally the system default.
- */
+/** Resolve existing redirects without migrating a supported or unknown saved ID. */
 export function resolveAgentModelForSend(
     modelId,
     agentModels,
     redirects,
     fallbackModelId,
 ) {
-    if (!agentModels || agentModels.length === 0) {
-        return fallbackModelId || modelId;
-    }
-
-    if (modelId && agentModels.some((model) => model.modelId === modelId)) {
-        return modelId;
-    }
-
-    const redirected = redirects?.[modelId];
-    if (
-        redirected &&
-        agentModels.some((model) => model.modelId === redirected)
-    ) {
-        return redirected;
-    }
-
-    const provider = inferProvider(modelId);
-    const family = inferModelFamily(modelId);
-
-    if (provider && family) {
-        const sameFamilyModels = agentModels
-            .filter((model) => !model.isModelGroup)
-            .filter(
-                (model) =>
-                    inferProvider(model) === provider &&
-                    inferModelFamily(model) === family,
-            )
-            .sort(compareVersionParts);
-
-        const latestSameFamily =
-            sameFamilyModels[sameFamilyModels.length - 1]?.modelId;
-        if (latestSameFamily) {
-            return latestSameFamily;
-        }
-    }
-
-    const defaultModel = fallbackModelId
-        ? agentModels.find((model) => model.modelId === fallbackModelId)
-        : agentModels.find((model) => model.isDefault);
-
+    if (modelId) return resolveCatalogModelId(modelId, redirects);
     return (
-        defaultModel?.modelId ||
-        agentModels.find((model) => model.isDefault)?.modelId ||
         fallbackModelId ||
-        agentModels[0]?.modelId ||
+        agentModels?.find((model) => model.isDefault)?.modelId ||
+        agentModels?.[0]?.modelId ||
         modelId
     );
 }

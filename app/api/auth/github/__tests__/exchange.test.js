@@ -13,7 +13,9 @@ import { getCurrentUser } from "../../../utils/auth";
 
 function makeRequest(body) {
     return {
-        json: jest.fn().mockResolvedValue(body),
+        json: jest
+            .fn()
+            .mockResolvedValue({ state: "github_mcp_test", ...body }),
     };
 }
 
@@ -23,6 +25,8 @@ function makeUser() {
         mcpServers: {},
         mcpOAuthPending: {
             provider: "github",
+            state: "github_mcp_test",
+            createdAt: Date.now(),
             clientId: "Ov23ExistingOAuth",
             codeVerifier: "verifier",
             redirectUri: "https://concierge.example.com/code/github",
@@ -107,4 +111,32 @@ describe("POST /api/auth/github/exchange", () => {
             code_verifier: "verifier",
         });
     });
+});
+
+// Default deployment configuration; individual policy tests override this store.
+jest.mock("../../../utils/connector-admin-store.mjs", () => ({
+    readConnectorAdministration: jest.fn(async () => ({
+        revision: 0,
+        providers: {},
+    })),
+}));
+
+it("rejects a mismatched OAuth state before exchanging a token", async () => {
+    const user = makeUser();
+    getCurrentUser.mockResolvedValue(user);
+    const previousFetch = global.fetch;
+    global.fetch = jest.fn();
+    try {
+        const response = await POST(
+            makeRequest({
+                code: "code",
+                redirectUri: user.mcpOAuthPending.redirectUri,
+                state: "github_mcp_wrong",
+            }),
+        );
+        expect(response.status).toBe(400);
+        expect(global.fetch).not.toHaveBeenCalled();
+    } finally {
+        global.fetch = previousFetch;
+    }
 });

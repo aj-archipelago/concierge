@@ -66,20 +66,8 @@ export async function listUserFolder(userId, options = {}) {
 
     const url = new URL(serverUrl, window.location.origin);
     url.searchParams.set("listFolder", "true");
-    if (listParams.userId) {
-        url.searchParams.set("userId", listParams.userId);
-    }
-    if (listParams.fileScope) {
-        url.searchParams.set("fileScope", listParams.fileScope);
-    }
-    if (listParams.chatId) {
-        url.searchParams.set("chatId", listParams.chatId);
-    }
-    if (listParams.workspaceId) {
-        url.searchParams.set("workspaceId", listParams.workspaceId);
-    }
-    if (listParams.appletId) {
-        url.searchParams.set("appletId", listParams.appletId);
+    for (const [key, value] of Object.entries(listParams)) {
+        url.searchParams.set(key, value);
     }
 
     const response = await fetch(url.toString());
@@ -304,11 +292,11 @@ export async function uploadFileToMediaHelper(file, options = {}) {
                     );
                 }
             } else {
-                reject(
-                    new Error(
-                        `Upload failed: ${xhr.statusText} (${xhr.status})`,
-                    ),
+                const error = new Error(
+                    `Upload failed: ${xhr.statusText} (${xhr.status})`,
                 );
+                error.status = xhr.status;
+                reject(error);
             }
         };
 

@@ -1,3 +1,4 @@
+import { disconnectAtlassianApiGrant } from "../../../../utils/atlassian-api-grant.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../../../utils/auth";
 import { sanitizeMcpServersForClient } from "../../../../utils/mcp-server-config";
@@ -46,7 +47,9 @@ export async function DELETE(request, { params }) {
         const { serverId } = await params;
         const mcpServers = { ...(user.mcpServers || {}) };
 
-        if (!(serverId in mcpServers)) {
+        const atlassian =
+            serverId === "atlassian" || serverId === "atlassian_api";
+        if (!atlassian && !(serverId in mcpServers)) {
             return NextResponse.json(
                 { error: "MCP server not found" },
                 { status: 404 },
@@ -54,6 +57,10 @@ export async function DELETE(request, { params }) {
         }
 
         delete mcpServers[serverId];
+        if (atlassian) {
+            await disconnectAtlassianApiGrant(user);
+            delete mcpServers.atlassian_api;
+        }
         user.mcpServers = mcpServers;
         user.markModified("mcpServers");
         await user.save();

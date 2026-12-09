@@ -17,9 +17,11 @@ import { ensureAppletBackgroundImage } from "../../utils/applet-background-image
 import { validateMongoDBKey } from "../../utils/fileValidation";
 import {
     assertTranscribeModelOptionEnabled,
+    getConfiguredTranscribeDefaultModelOption,
     getConfiguredTranscribeModelOption,
     getTranscribeDefaultModelOption,
     getTranscribeTaskTimeout,
+    isWordTimestampDefaultModelOption,
     normalizeTranscribeTaskMetadata,
 } from "../../utils/transcribe-model-options.js";
 import { validateAppletAccess } from "../access.js";
@@ -51,6 +53,30 @@ const MEDIA_SETTING_FIELDS = [
     "sourceLanguage",
     "targetLanguage",
     "cloningStrength",
+    "background",
+    "outputCompression",
+    "promptUpsampler",
+    "draft",
+    "autoAspectRatio",
+    "webGrounding",
+    "complexity",
+    "frameCount",
+    "frameDurationMs",
+    "svgModel",
+    "contextWindow",
+    "keyframePositions",
+    "multiPrompt",
+    "videoReferenceType",
+    "keepOriginalSound",
+    "characterOrientation",
+    "textNormalization",
+    "creativity",
+    "grain",
+    "grainModel",
+    "grainSize",
+    "grainDensity",
+    "grainStrength",
+    "saturation",
     "aspectRatio",
     "duration",
     "outputFormat",
@@ -127,7 +153,7 @@ const MEDIA_SETTING_FIELDS = [
     "englishNormalization",
 ];
 const MODEL_OPTION_ERROR =
-    "modelOption must be one of: Whisper, NeuralSpace, Gemini, MAI-Transcribe-1.5, xAI, xAI + Gemini";
+    "modelOption must be one of: Whisper, NeuralSpace, Gemini, MAI-Transcribe-1.5, MAI-Transcribe-2, xAI, xAI + Gemini";
 const MAX_PUBLIC_MEDIA_URL_LENGTH = 4096;
 const MAX_SUBTITLE_TEXT_LENGTH = 250000;
 const MAX_MEDIA_PROMPT_LENGTH = 50000;
@@ -480,6 +506,20 @@ function copyReferenceMetadata(target, reference, index, prefix) {
     if (blobPath)
         target[getReferenceFieldName(`${prefix}BlobPath`, index)] = blobPath;
     if (hash) target[getReferenceFieldName(`${prefix}Hash`, index)] = hash;
+    if (prefix === "inputVideo") {
+        if (reference.sizeBytes != null)
+            target[getReferenceFieldName("inputVideoSizeBytes", index)] =
+                reference.sizeBytes;
+        if (reference.frameRate != null)
+            target[getReferenceFieldName("inputVideoFrameRate", index)] =
+                reference.frameRate;
+    }
+    if (reference.duration != null)
+        target[getReferenceFieldName(`${prefix}Duration`, index)] =
+            reference.duration;
+    if (reference.mimeType || reference.contentType)
+        target[getReferenceFieldName(`${prefix}MimeType`, index)] =
+            reference.mimeType || reference.contentType;
 }
 
 async function addResolvedReferences(
@@ -729,12 +769,16 @@ function resolveTranscribeModelOption(body, url) {
         maxLength: MAX_LANGUAGE_LENGTH,
     });
     const requested = modelOption;
+    const configuredDefault = getConfiguredTranscribeDefaultModelOption();
+    const xaiGemini = getConfiguredTranscribeModelOption("xAI + Gemini");
     if (
         (body.wordTimestamped === true || body.highlightWords === true) &&
         !isYoutubeUrl(url)
     ) {
         const wordTimestampModel =
-            getConfiguredTranscribeModelOption("xAI + Gemini");
+            !requested && isWordTimestampDefaultModelOption(configuredDefault)
+                ? configuredDefault
+                : xaiGemini;
         const requestedModel = requested
             ? getConfiguredTranscribeModelOption(requested)
             : null;
@@ -758,8 +802,7 @@ function resolveTranscribeModelOption(body, url) {
 
     const resolved = isYoutubeUrl(url)
         ? "Gemini"
-        : getConfiguredTranscribeModelOption("xAI + Gemini") ||
-          getTranscribeDefaultModelOption();
+        : configuredDefault || xaiGemini || getTranscribeDefaultModelOption();
     try {
         assertTranscribeModelOptionEnabled(resolved);
     } catch (error) {

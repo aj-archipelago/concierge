@@ -315,6 +315,55 @@ export async function retryTask(task) {
         );
     }
 
+    if (task.type === "assistant-run") {
+        if (
+            task.status === "failed" &&
+            !task.assistantDepth &&
+            task.assistantTeamRevision > 0
+        ) {
+            const { default: User } = await import("../models/user.mjs");
+            const { getAssistantConversation } = await import(
+                "./colleague-chat.js"
+            );
+            const { executeCoordinationTool } = await import(
+                "./assistant-coordination.mjs"
+            );
+            const user = await User.findById(task.owner);
+            const { chat, entityId } = await getAssistantConversation(
+                user,
+                task,
+            );
+            await executeCoordinationTool({
+                user,
+                entity: { id: entityId },
+                binding: { anchor: true, chatId: String(chat?._id || "") },
+                tool: "updateassistantteam",
+                args: {
+                    teamId: String(task._id),
+                    revision: task.assistantTeamRevision,
+                    resume: true,
+                },
+            });
+            return Task.findById(task._id);
+        }
+        throw Object.assign(
+            new Error(
+                "Review the assistant handoff before starting a new task",
+            ),
+            { status: 409 },
+        );
+    }
+    if (task.type === "file-review") {
+        await clearTaskCancellation(task._id);
+        const { resumeFileReviewTask } = await import("./file-review.mjs");
+        const resumed = await resumeFileReviewTask(task);
+        await removeTaskFromChatMessage(resumed || task);
+        return resumed || Task.findById(task._id);
+    }
+    if (isBoundedBackgroundTask(task.type)) {
+        return retryBoundedTask(task);
+    }
+
     let retried = false;
 
     if (task.jobId) {
@@ -374,6 +423,69 @@ export async function retryTask(task) {
 
     console.log(`Retried task ${task._id}. Job ID ${task.jobId}`);
     return task;
+}
+
+async function retryBoundedTask(task) {
+    const live = await getTaskLiveState(task._id);
+    const job = task.jobId
+        ? await requestProgressQueue.getJob(task.jobId)
+        : null;
+    if (live || (job && (await job.getState()) === "active")) {
+        throw Object.assign(
+            new Error(
+                "The previous worker is still finishing. Please retry shortly.",
+            ),
+            { status: 409 },
+        );
+    }
+    const turn = task.assistantTurn ?? 0;
+    if (turn >= 31) {
+        throw Object.assign(
+            new Error("This task has reached its 32-turn limit"),
+            {
+                status: 409,
+            },
+        );
+    }
+    // An explicit retry authorizes another execution, not an automatic replay
+    // of the old receipt. Advancing the existing turn fences stale deliveries
+    // and counts the attempt against the same workflow budget.
+    const claimed = await Task.findOneAndUpdate(
+        {
+            _id: task._id,
+            owner: task.owner,
+            status: task.status,
+            assistantTurn: turn === 0 ? { $in: [0, null] } : turn,
+        },
+        {
+            $set: {
+                status: "pending",
+                statusText: "",
+                // CSFLE requires a string for this encrypted field.
+                error: "",
+                progress: 0,
+                executionStartedAt: null,
+                cortexRequestId: null,
+                assistantPending: false,
+                assistantSelfContinue: false,
+                dispatchPending: false,
+                jobId: `assistant-${task._id}-${turn + 1}`,
+                lastHeartbeat: new Date(),
+                assistantTurn: turn + 1,
+            },
+        },
+        { new: true },
+    );
+    if (!claimed) return Task.findById(task._id);
+
+    await clearTaskCancellation(task._id);
+    // Mongo is committed first. The existing pending-turn outbox can repair
+    // an interrupted enqueue with this deterministic receipt. Admission's
+    // Redis quarantine remains intact until prior remote work expires.
+    const { enqueueAssistantContinuation } = await import("./tasks.js");
+    await enqueueAssistantContinuation(claimed);
+    await removeTaskFromChatMessage(claimed);
+    return Task.findById(task._id);
 }
 
 /**

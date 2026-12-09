@@ -75,6 +75,7 @@ describe("POST /api/files/metadata", () => {
             leanResult([
                 {
                     _id: "media-1",
+                    taskId: "generation-1",
                     blobPath: "media/videos/launch.mp4",
                     prompt: "launch clip",
                     type: "video",
@@ -110,11 +111,16 @@ describe("POST /api/files/metadata", () => {
             thumbnailBlobPath: "media/video-thumbnails/launch.jpg",
             _mediaItem: {
                 _id: "media-1",
+                taskId: "generation-1",
                 type: "video",
                 status: "completed",
                 thumbnailHash: "thumb-hash",
             },
         });
+        expect(mockMediaFind).toHaveBeenCalledWith(
+            expect.objectContaining({ user: "507f191e810c19729de860aa" }),
+            expect.objectContaining({ taskId: 1 }),
+        );
     });
 
     it("returns an empty catalog for unauthenticated filesystem browsing", async () => {

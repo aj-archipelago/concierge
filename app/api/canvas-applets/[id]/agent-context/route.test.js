@@ -29,9 +29,9 @@ jest.mock("../../../utils/llm-file-utils", () => ({
     fetchAllowedBlobUrl: jest.fn(),
 }));
 jest.mock("../../../../../src/utils/storageTargets", () => ({
-    createAgentContextStorageTarget: (contextId) => ({
-        kind: "agent-context",
-        contextId,
+    createAppletSharedStorageTarget: (appletId) => ({
+        kind: "applet-shared",
+        appletId,
     }),
     createChatStorageTarget: (userContextId, chatId) => ({
         kind: "chat",
@@ -118,7 +118,7 @@ describe("applet agent context", () => {
         expect(Applet.findByIdAndUpdate).toHaveBeenCalled();
     });
 
-    test("writes ordinary context files at the container root", async () => {
+    test("writes ordinary context files in the applet-shared scope", async () => {
         getCanvasAppletForDataAccess.mockResolvedValue(
             access({ applet: { agentContext: CONTEXT } }),
         );
@@ -141,8 +141,8 @@ describe("applet agent context", () => {
             }),
             {
                 storageTarget: {
-                    kind: "agent-context",
-                    contextId: CONTEXT,
+                    kind: "applet-shared",
+                    appletId: APPLET_ID,
                 },
                 subPath: null,
             },
@@ -239,8 +239,8 @@ describe("applet agent context", () => {
         expect(response.status).toBe(200);
         expect(listMediaFiles).toHaveBeenCalledWith({
             storageTarget: {
-                kind: "agent-context",
-                contextId: `applet-shared:${OTHER_APPLET_ID}`,
+                kind: "applet-shared",
+                appletId: OTHER_APPLET_ID,
             },
         });
     });

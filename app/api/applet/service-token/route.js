@@ -1,3 +1,8 @@
+import { withAtlassianApiGrant } from "../../utils/atlassian-api-grant.mjs";
+import {
+    connectorForMcpServer,
+    requireConnectorEnabled,
+} from "../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "../../utils/auth.js";
 import { MCP_PRESETS } from "../../../../src/utils/mcpPresets.js";
@@ -105,7 +110,7 @@ export async function POST(request) {
         console.error("Error in applet service-token:", error);
         return NextResponse.json(
             { error: "Failed to get service token" },
-            { status: 500 },
+            { status: error.status || 500 },
         );
     }
 }
@@ -114,7 +119,19 @@ async function getServiceTokenResponse({ user, service }) {
     const mcpServers = user.mcpServers || {};
     const storageKey = SERVICE_STORAGE_KEY[service] || service;
     const serverConfig = mcpServers[storageKey];
+    await requireConnectorEnabled(
+        connectorForMcpServer(storageKey, serverConfig),
+    );
 
+    if (service === "atlassian") {
+        return withAtlassianApiGrant(user, (grant, save) =>
+            serviceTokenResponse(service, grant, save),
+        );
+    }
+    return serviceTokenResponse(service, serverConfig);
+}
+
+async function serviceTokenResponse(service, serverConfig, save) {
     if (!serverConfig) {
         return NextResponse.json(
             {
@@ -150,19 +167,13 @@ async function getServiceTokenResponse({ user, service }) {
     ) {
         if (service === "atlassian" && serviceConfig.refreshToken) {
             const refreshed = await refreshMcpServerConfig(
-                storageKey,
+                "atlassian_api",
                 serviceConfig,
                 { logPrefix: "[MCP:service-token]" },
             );
             if (refreshed.refreshed) {
                 const newConfig = refreshed.config;
-                // Persist refreshed tokens
-                const updatedServers = { ...mcpServers };
-                updatedServers[storageKey] = newConfig;
-                user.mcpServers = updatedServers;
-                user.markModified("mcpServers");
-                await user.save();
-
+                await save(newConfig);
                 serviceConfig = newConfig;
                 authorization = serviceConfig.headers.Authorization;
             } else {
@@ -192,11 +203,7 @@ async function getServiceTokenResponse({ user, service }) {
             await fetchAtlassianCloudIdFromAuthorization(authorization);
         if (cloudId) {
             const newConfig = { ...serviceConfig, cloudId };
-            const updatedServers = { ...mcpServers };
-            updatedServers[storageKey] = newConfig;
-            user.mcpServers = updatedServers;
-            user.markModified("mcpServers");
-            await user.save();
+            await save(newConfig);
             serviceConfig = newConfig;
         }
     }

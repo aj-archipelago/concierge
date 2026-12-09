@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import Task from "../../models/task.mjs";
@@ -29,6 +31,7 @@ import {
 import {
     executeCoordinationTool,
     prepareAssistantTurn,
+    reserveAssistantCreation,
     parkAssistantTurn,
     questionContext,
     reconcileAssistantMessages,
@@ -37,6 +40,7 @@ import {
     assistantChatContext,
     assistantAssignmentContext,
     readAssistantTasks,
+    readChatTaskSummaries,
     enrichAssistantTasks,
     VISIBLE_ASSISTANT_TASK_FILTER,
 } from "../assistant-progress.mjs";
@@ -184,6 +188,108 @@ beforeEach(async () => {
     source = await Task.findById(source._id);
 });
 
+it("resumes saved replies using an index installed by the deployment plan", async () => {
+    const indexPlan = JSON.parse(
+        execFileSync(process.execPath, [
+            path.resolve("scripts/ensure-background-indexes.mjs"),
+        ]),
+    );
+    await call("messageassistants", {
+        messages: [{ assistantId: "researcher", message: "Review the draft." }],
+        checkpoint,
+        wait: true,
+    });
+    await parkAssistantTurn(source._id, "Draft saved; waiting for the review.");
+    const request = await AssistantMessage.findOne();
+    await Task.updateOne(
+        { _id: request.taskId },
+        { status: "completed", data: { result: "Saved review is ready." } },
+    );
+    const originalFind = AssistantMessage.find;
+    const find = jest
+        .spyOn(AssistantMessage, "find")
+        .mockImplementation(function (...args) {
+            const query = originalFind.apply(this, args);
+            if (args[0]?.status === "pending") {
+                const execute = query.exec;
+                query.exec = function () {
+                    // Cosmos rejects an order whose exact compound index was not
+                    // installed, even though MongoMemoryServer permits the sort.
+                    const sort = JSON.stringify(this.getOptions().sort);
+                    if (
+                        !indexPlan.assistantmessages.some(
+                            (i) => JSON.stringify(i.key) === sort,
+                        )
+                    ) {
+                        return Promise.reject(
+                            Object.assign(
+                                new Error(
+                                    "The index path corresponding to the specified order-by item is excluded.",
+                                ),
+                                { code: 2 },
+                            ),
+                        );
+                    }
+                    return execute.call(this);
+                };
+            }
+            return query;
+        });
+    try {
+        await reconcileAssistantMessages();
+    } finally {
+        find.mockRestore();
+    }
+    expect((await AssistantMessage.findById(request._id)).status).toBe(
+        "answered",
+    );
+    expect((await Task.findById(source._id)).assistantTurn).toBe(1);
+    expect(createBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(enqueueAssistantContinuation).toHaveBeenCalledTimes(1);
+    const resumed = await prepareAssistantTurn(
+        source._id,
+        "editor",
+        "Ignored replacement",
+    );
+    expect(resumed.prompt).toContain("Saved review is ready.");
+    expect(resumed.prompt).toContain("one integrated answer");
+    expect(resumed.prompt).toContain("Draft saved; waiting for the review.");
+});
+
+it("resumes an independent continuation even when the pending-message scan fails", async () => {
+    await Task.updateOne(
+        { _id: source._id },
+        {
+            status: "waiting",
+            assistantPending: true,
+            assistantSelfContinue: true,
+        },
+    );
+    const originalFind = AssistantMessage.find;
+    const find = jest
+        .spyOn(AssistantMessage, "find")
+        .mockImplementationOnce(function (...args) {
+            const query = originalFind.apply(this, args);
+            query.exec = async () => {
+                throw Object.assign(new Error("Missing message index"), {
+                    code: 2,
+                });
+            };
+            return query;
+        });
+    try {
+        await expect(reconcileAssistantMessages()).rejects.toThrow(
+            "Some assistant messages or continuations could not be delivered",
+        );
+    } finally {
+        find.mockRestore();
+    }
+    const resumed = await Task.findById(source._id);
+    expect(resumed.status).toBe("pending");
+    expect(resumed.assistantTurn).toBe(1);
+    expect(enqueueAssistantContinuation).toHaveBeenCalledTimes(1);
+});
+
 it("joins parallel replies, resumes exactly one turn, then supports the next sequential stage", async () => {
     const result = await call("messageassistants", {
         messages: [
@@ -198,8 +304,10 @@ it("joins parallel replies, resumes exactly one turn, then supports the next seq
         ],
         checkpoint,
         wait: true,
+        locale: "ar",
     });
     expect(result.assistantYield).toBe(true);
+    expect(result.message).toContain("أنتظر ردّ researcher وreviewer");
     expect(createBackgroundTask).toHaveBeenCalledTimes(2);
     await Task.updateOne(
         { _id: source._id },
@@ -365,11 +473,12 @@ it("keeps private continuation details out of ordinary and shared task reads", a
 });
 
 it("opens the exact question chat, briefs it, and resumes only after a real user answer is resolved", async () => {
-    await call("askuser", {
+    const waiting = await call("askuser", {
         question: "Which version should I use?",
         checkpoint,
         wait: true,
     });
+    expect(waiting.message).toBe("Which version should I use?");
     await parkAssistantTurn(source._id, "Waiting for version selection.");
     const question = await AssistantMessage.findOne();
     const notification = await Notification.findOne();
@@ -590,6 +699,49 @@ it("holds a paused sender and continues when it becomes active again", async () 
     expect((await Task.findById(source._id)).status).toBe("pending");
 });
 
+it.each([
+    [
+        "Operation timed out after 15 minutes of inactivity",
+        "Operation timed out after 15 minutes of inactivity",
+    ],
+    ["Last private progress text", "The assistant's task did not complete."],
+])(
+    "reports a failed specialist safely from its saved status: %s",
+    async (statusText, expected) => {
+        await call("messageassistants", {
+            messages: [{ assistantId: "reviewer", message: "Review" }],
+            checkpoint,
+            wait: true,
+        });
+        const request = await AssistantMessage.findOne();
+        await Task.updateOne(
+            { _id: request.taskId },
+            { status: "failed", statusText },
+        );
+        await parkAssistantTurn(source._id, "Await review.");
+        await reconcileAssistantMessages();
+        const saved = await AssistantMessage.findById(request._id);
+        expect(saved.status).toBe("failed");
+        expect(saved.payload.answer).toBe(expected);
+        // Re-read a reply already reconciled by an older worker, without replaying it.
+        await AssistantMessage.updateOne(
+            { _id: request._id },
+            {
+                $set: {
+                    payload: {
+                        ...saved.payload,
+                        answer: "The assistant's task did not complete.",
+                    },
+                },
+            },
+        );
+        const progress = await readAssistantTasks(user, entity.id, {
+            taskId: source._id,
+        });
+        expect(progress.tasks[0].requests[0].answer).toBe(expected);
+    },
+);
+
 it("closes unanswered questions when the originating task is cancelled", async () => {
     await call("askuser", { question: "Approve?", checkpoint, wait: true });
     await parkAssistantTurn(source._id, "Await approval.");
@@ -658,6 +810,62 @@ it("accepts legacy personal chats but never another assistant's chat", async () 
     ).rejects.toThrow("private chat");
 });
 
+it("yields a foreground edit and delivers the resumed writer handoff once", async () => {
+    const chat = await Chat.create({
+        userId: user._id,
+        selectedEntityId: entity.id,
+        isPublic: false,
+    });
+    const taskId = String(new mongoose.Types.ObjectId());
+    const receipt = await call(
+        "messageassistants",
+        {
+            messages: [
+                {
+                    assistantId: "reviewer",
+                    message: "Check the closing paragraph.",
+                },
+            ],
+            checkpoint: "Return one finished draft with the reviewed closing.",
+            wait: true,
+        },
+        {
+            binding: {
+                anchor: true,
+                chatId: String(chat._id),
+                taskId,
+                turn: 0,
+            },
+        },
+    );
+    expect(receipt.assistantYield).toBe(true);
+    const request = await AssistantMessage.findById(receipt.messageIds[0]);
+    await Task.updateOne(
+        { _id: request.taskId },
+        {
+            status: "completed",
+            data: { result: "Use the verified closing date." },
+        },
+    );
+    await reconcileAssistantMessages();
+    const resumed = await prepareAssistantTurn(taskId, entity.id, "ignored");
+    expect(resumed.prompt).toContain("Use the verified closing date.");
+    expect(resumed.prompt).toContain("Return one finished draft");
+    await Task.updateOne({ _id: taskId }, { status: "in_progress" });
+    await assistantRun.handleCompletion(
+        taskId,
+        "Draft with verified closing date.",
+    );
+    await assistantRun.handleCompletion(
+        taskId,
+        "Draft with verified closing date.",
+    );
+    const history = await readChatMessages(await Chat.findById(chat._id));
+    expect(history.messages.map((message) => message.payload)).toEqual([
+        "Draft with verified closing date.",
+    ]);
+});
+
 it("gives a fresh chat the named receipts and refuses a second handoff on a status follow-up", async () => {
     const chat = await Chat.create({
         userId: user._id,
@@ -683,6 +891,11 @@ it("gives a fresh chat the named receipts and refuses a second handoff on a stat
         request: "Review draft.md",
     });
     const context = await assistantChatContext(user, chat, entity.id);
+    expect(context).toContain("MessageAssistants with wait=true");
+    expect(receipt.assistantYield).toBeUndefined();
+    expect(receipt.message).toContain(
+        "leave the finished deliverable to the resumed turn",
+    );
     expect(context).toContain("Review the article");
     expect(context).toContain('"name":"reviewer"');
     expect(context).toContain("never call MessageAssistants merely to check");
@@ -1714,6 +1927,66 @@ async function pausedReviewedTeam() {
     return { chat, question, foreground, args };
 }
 
+it("recruits and records a revision review on the paused team from a later chat turn", async () => {
+    const { foreground } = await pausedReviewedTeam();
+    const teamId = String(source._id);
+    const options = { binding: foreground, operationId: "revised-review" };
+    const result = await call(
+        "recruitassistant",
+        {
+            teamId,
+            roleKey: "researcher",
+            role: "Research revisions",
+            assistantId: "researcher",
+        },
+        options,
+    );
+    expect(result.teamId).toBe(teamId);
+    const ambiguous = await call(
+        "messageassistants",
+        {
+            checkpoint,
+            messages: [
+                {
+                    assistantId: "researcher",
+                    purpose: "review",
+                    message: "Review changes",
+                    reviewArtifacts: [artifact()],
+                },
+            ],
+        },
+        options,
+    );
+    expect(ambiguous).toMatchObject({
+        success: false,
+        code: "team_id_required",
+        teamIds: [teamId],
+    });
+    const review = await call(
+        "messageassistants",
+        {
+            teamId,
+            checkpoint,
+            messages: [
+                {
+                    assistantId: "researcher",
+                    purpose: "review",
+                    message: "Review the updated file",
+                    reviewArtifacts: [artifact()],
+                },
+            ],
+        },
+        options,
+    );
+    expect(review.taskId).toBe(teamId);
+    const saved = await AssistantMessage.findById(review.messageIds[0]);
+    expect(String(saved.sourceTaskId)).toBe(teamId);
+    expect(String((await Task.findById(saved.taskId)).assistantRootId)).toBe(
+        teamId,
+    );
+    expect(await Task.findById(foreground.taskId)).toBeNull();
+});
+
 it("finishes a paused reviewed job and its question in a later chat turn without a new run", async () => {
     const { chat, question, foreground, args } = await pausedReviewedTeam();
     await userReply(chat, "Open it here.");
@@ -1899,6 +2172,67 @@ it("rechecks completion under the team lease before scheduling a continuation", 
     expect((await Task.findOne({ _id: source._id })).status).toBe("completed");
 });
 
+it("resumes an explicitly requested failed team once, keeping its review and outstanding question", async () => {
+    const { foreground, args, question } = await pausedReviewedTeam();
+    const root = await Task.findByIdAndUpdate(
+        source._id,
+        { status: "failed" },
+        { new: true },
+    );
+    const resume = {
+        teamId: args.teamId,
+        revision: root.assistantTeamRevision,
+        resume: true,
+    };
+    await expect(
+        call(
+            "updateassistantteam",
+            { ...resume, revision: resume.revision - 1 },
+            { binding: foreground },
+        ),
+    ).rejects.toThrow(/current failed team/);
+    await expect(
+        call("updateassistantteam", resume, { binding: foreground }),
+    ).resolves.toMatchObject({ success: true });
+    await expect(
+        call("updateassistantteam", resume, { binding: foreground }),
+    ).rejects.toThrow();
+    expect((await Task.findById(source._id)).status).toBe("waiting");
+    await reconcileAssistantMessages();
+    expect(enqueueAssistantContinuation).not.toHaveBeenCalled();
+    expect((await AssistantMessage.findById(question._id)).status).toBe(
+        "pending",
+    );
+    await AssistantMessage.updateOne(
+        { _id: question._id },
+        { status: "answered" },
+    );
+    await reconcileAssistantMessages();
+    expect(enqueueAssistantContinuation).toHaveBeenCalledTimes(1);
+    const resumed = await prepareAssistantTurn(
+        source._id,
+        entity.id,
+        "continue",
+    );
+    expect(resumed.turn).toBe(1);
+    expect(resumed.prompt).toContain("Review final article");
+    expect(await Task.findById(foreground.taskId)).toBeNull();
+});
+
+it("checkpoints late background delegation even when independent work was requested", async () => {
+    await Task.updateOne(
+        { _id: source._id },
+        { executionStartedAt: new Date(Date.now() - 19 * 60000) },
+    );
+    const receipt = await call("messageassistants", {
+        messages: [{ assistantId: "researcher", message: "Check facts" }],
+        checkpoint,
+        wait: false,
+    });
+    expect(receipt.assistantYield).toBe(true);
+    expect(receipt.checkAssistantReplies).toBeUndefined();
+});
+
 it("updates the existing paused team's stage from a later chat turn", async () => {
     const { chat, foreground, args } = await pausedReviewedTeam();
     const root = await Task.findOne({ _id: source._id });
@@ -1942,4 +2276,412 @@ it("binds arrival receipts to the persisted message and keeps that binding on de
     expect(second.metadata.messageId).toBe(first.metadata.messageId);
     expect(await Notification.countDocuments()).toBe(1);
     expect(second.read).toBe(false);
+});
+
+it("includes a fresh owned specialist shortlist on every team start and preserves pagination", async () => {
+    const specialist = {
+        id: "new-designer",
+        name: "Presentation Designer",
+        description: "Slide design",
+        kind: "colleague",
+        isOwner: true,
+        createdAt: "2026-10-22",
+        instructions: "private prompt",
+        access: [{ userId: "private" }],
+    };
+    searchColleagues.mockResolvedValue({
+        colleagues: [specialist],
+        total: 20,
+        nextOffset: 12,
+    });
+    const team = await startTeam();
+    expect(searchColleagues).toHaveBeenCalledWith(
+        user,
+        expect.objectContaining({
+            access: "mine",
+            sort: "createdAt",
+            descending: true,
+            status: "active",
+            limit: 12,
+        }),
+    );
+    expect(team.recruitment).toMatchObject({
+        total: 20,
+        nextOffset: 12,
+        access: "mine",
+        sort: "newest",
+        assistants: [
+            { id: "new-designer", isOwner: true, createdAt: "2026-10-22" },
+        ],
+    });
+    expect(team.recruitment.assistants[0]).not.toHaveProperty("instructions");
+    expect(team.recruitment.assistants[0]).not.toHaveProperty("access");
+    await call("listassistants", {
+        query: "design",
+        offset: 12,
+        access: "mine",
+        sort: "newest",
+    });
+    expect(searchColleagues).toHaveBeenLastCalledWith(user, {
+        query: "design",
+        offset: 12,
+        access: "mine",
+        sort: "createdAt",
+        descending: true,
+        status: "active",
+        limit: 12,
+        summary: true,
+    });
+});
+it("keeps a newly saved team recoverable when directory discovery fails", async () => {
+    searchColleagues.mockRejectedValue(
+        new Error("Directory temporarily unavailable"),
+    );
+    const team = await startTeam();
+    expect(team.success).toBe(true);
+    expect(team.recruitment.unavailable).toBe(true);
+    expect(team.recruitment.next).toContain("Call ListAssistants");
+    expect(await Task.findById(team.teamId)).not.toBeNull();
+});
+
+it("batches source-chat visibility while excluding public, linked and recipient-shared chats", async () => {
+    const { describeAssistantTasks } = await import(
+        "../assistant-progress.mjs"
+    );
+    const { default: Share } = await import("../../models/share.js");
+    const chats = await Chat.create(
+        [{}, { isPublic: true }, {}, {}].map((chat) => ({
+            userId: user._id,
+            ...chat,
+        })),
+    );
+    await Share.create([
+        {
+            entityType: "chat",
+            entityId: chats[2]._id,
+            ownerId: user._id,
+            link: { enabled: true },
+        },
+        {
+            entityType: "chat",
+            entityId: chats[3]._id,
+            ownerId: user._id,
+            recipients: [
+                { userId: new mongoose.Types.ObjectId(), role: "viewer" },
+            ],
+        },
+    ]);
+    const tasks = chats.map((chat) => ({
+        _id: new mongoose.Types.ObjectId(),
+        owner: user._id,
+        assistantEntityId: entity.id,
+        status: "pending",
+        assistantContext: { sourceChatId: String(chat._id) },
+    }));
+    const result = await describeAssistantTasks(user, tasks);
+    expect(result.map((task) => task.chatId)).toEqual([
+        String(chats[0]._id),
+        null,
+        null,
+        null,
+    ]);
+});
+
+it("selects whole encrypted objects for compact task receipts", async () => {
+    await Task.updateOne(
+        { _id: source._id },
+        { $set: { assistantEntityId: entity.id } },
+    );
+    const select = mongoose.Query.prototype.select;
+    const seen = new Set();
+    const guard = jest
+        .spyOn(mongoose.Query.prototype, "select")
+        .mockImplementation(function (fields, ...args) {
+            const roots =
+                this.model.modelName === "Task"
+                    ? ["data", "assistantContext"]
+                    : this.model.modelName === "AssistantMessage"
+                      ? ["payload"]
+                      : [];
+            for (const root of roots) {
+                if (String(fields).split(/\s+/).includes(root)) seen.add(root);
+                if (
+                    String(fields)
+                        .split(/\s+/)
+                        .some((f) => f.startsWith(`${root}.`))
+                ) {
+                    throw new Error(`CSFLE forbids projection inside ${root}`);
+                }
+            }
+            return select.call(this, fields, ...args);
+        });
+    try {
+        await expect(
+            readChatTaskSummaries(user, entity.id),
+        ).resolves.toHaveProperty("compact", true);
+        expect([...seen].sort()).toEqual([
+            "assistantContext",
+            "data",
+            "payload",
+        ]);
+    } finally {
+        guard.mockRestore();
+    }
+});
+
+it("reads fresh compact task state without loading the assistant directory or private links", async () => {
+    const chat = await Chat.create({
+        userId: user._id,
+        selectedEntityId: entity.id,
+        isPublic: false,
+    });
+    await Task.updateOne(
+        { _id: source._id },
+        {
+            $set: {
+                assistantEntityId: entity.id,
+                status: "waiting",
+                "assistantContext.title": "Review ready",
+                "assistantContext.sourceChatId": String(chat._id),
+                "data.result": "First result",
+            },
+        },
+    );
+    await Task.create({
+        owner: new mongoose.Types.ObjectId(),
+        type: "assistant-run",
+        assistantEntityId: entity.id,
+        status: "waiting",
+        data: { result: "Other user's result" },
+    });
+    listColleagues.mockClear();
+    const first = await readChatTaskSummaries(user, entity.id);
+    expect(
+        first.tasks.find((t) => t.taskId === String(source._id)),
+    ).toMatchObject({
+        title: "Review ready",
+        status: "waiting",
+        latestOutput: "First result",
+    });
+    expect(JSON.stringify(first)).not.toContain("Other user's result");
+    expect(JSON.stringify(first)).not.toContain("sourceChatId");
+    expect(listColleagues).not.toHaveBeenCalled();
+    await Task.updateOne(
+        { _id: source._id },
+        { $set: { assistantRootId: new mongoose.Types.ObjectId() } },
+    );
+    const ordinary = await readChatTaskSummaries(user, entity.id);
+    expect(
+        ordinary.tasks.find((t) => t.taskId === String(source._id)).teamId,
+    ).toBeUndefined();
+    await Task.updateOne(
+        { _id: source._id },
+        { $set: { status: "completed", "data.result": "Updated result" } },
+    );
+    const fresh = await assistantChatContext(user, chat, entity.id);
+    expect(fresh).toContain('"status":"completed"');
+    expect(fresh).toContain("Updated result");
+    chat.isPublic = true;
+    expect(await assistantChatContext(user, chat, entity.id)).toBeNull();
+});
+
+it("includes a failed team from this chat after newer tasks fill the global history", async () => {
+    const chatId = new mongoose.Types.ObjectId();
+    const task = {
+        owner: user._id,
+        type: "assistant-run",
+        assistantEntityId: entity.id,
+        status: "completed",
+    };
+    const failed = await Task.create({
+        ...task,
+        status: "failed",
+        assistantTeamRevision: 2,
+        invokedFrom: { source: "chat", chatId },
+    });
+    await Task.insertMany(
+        Array.from({ length: 12 }, () => ({
+            ...task,
+            invokedFrom: {
+                source: "chat",
+                chatId: new mongoose.Types.ObjectId(),
+            },
+        })),
+    );
+    const { tasks } = await readChatTaskSummaries(user, entity.id, chatId);
+    expect(tasks[0]).toMatchObject({
+        teamId: String(failed._id),
+        status: "failed",
+        inThisChat: true,
+    });
+    expect(tasks.filter((task) => task.inThisChat)).toHaveLength(1);
+    expect(tasks.some((task) => task.inThisChat === false)).toBe(true);
+});
+
+it("shares a durable 128-turn budget across concurrent forks and does not charge retries twice", async () => {
+    const children = await Task.create(
+        Array.from({ length: 140 }, () => ({
+            owner: user._id,
+            type: "assistant-run",
+            status: "in_progress",
+            assistantEntityId: "researcher",
+            assistantRootId: source._id,
+            assistantDepth: 1,
+        })),
+    );
+    const outcomes = await Promise.allSettled(
+        children.map((task) =>
+            prepareAssistantTurn(task._id, "researcher", "Review saved work"),
+        ),
+    );
+    expect(outcomes.filter((r) => r.status === "fulfilled")).toHaveLength(127);
+    expect(outcomes.filter((r) => r.status === "rejected")).toHaveLength(13);
+    const accepted =
+        children[outcomes.findIndex((r) => r.status === "fulfilled")];
+    await expect(
+        prepareAssistantTurn(accepted._id, "researcher", "Retry"),
+    ).resolves.toMatchObject({ turn: 0 });
+    expect((await Task.findById(source._id)).assistantExecutions).toHaveLength(
+        128,
+    );
+    await Task.updateOne(
+        { _id: source._id },
+        { $set: { status: "cancelled" } },
+    );
+    await expect(
+        prepareAssistantTurn(accepted._id, "researcher", "Retry after stop"),
+    ).rejects.toMatchObject({ status: 409 });
+});
+
+it("shares a 12-specialist creation budget across parallel calls, preserving idempotent retries", async () => {
+    const reserve = (requestKey) =>
+        reserveAssistantCreation({
+            user,
+            entity,
+            binding: binding(),
+            requestKey,
+        });
+    const outcomes = await Promise.allSettled(
+        Array.from({ length: 30 }, (_, i) => reserve(`specialist-${i}`)),
+    );
+    expect(outcomes.filter((r) => r.status === "fulfilled")).toHaveLength(12);
+    const root = await Task.findById(source._id);
+    expect(root.assistantCreations).toHaveLength(12);
+    await expect(reserve(root.assistantCreations[0])).resolves.toBeUndefined();
+    await expect(
+        reserveAssistantCreation({
+            user,
+            entity,
+            binding: { ...binding(), turn: 99 },
+            requestKey: "stale",
+        }),
+    ).rejects.toMatchObject({ status: 409 });
+    await Task.updateOne(
+        { _id: source._id },
+        { $set: { status: "cancelled" } },
+    );
+    await expect(reserve(root.assistantCreations[0])).rejects.toMatchObject({
+        status: 409,
+    });
+});
+
+it("starts a named independent project without resolving the original team's open question", async () => {
+    const { foreground, question } = await pausedReviewedTeam();
+    const original = String(source._id);
+    const project = {
+        title: "Separate briefing",
+        goal: "Analyze a different story",
+        acceptanceCriteria: ["Sources checked"],
+    };
+    const opts = { binding: foreground, operationId: "independent" };
+    expect(await call("startassistantteam", project, opts)).toMatchObject({
+        code: "existing_team",
+        teamId: original,
+    });
+    await expect(
+        call(
+            "startassistantteam",
+            {
+                ...project,
+                independentOfTeamId: String(new mongoose.Types.ObjectId()),
+            },
+            opts,
+        ),
+    ).rejects.toThrow(/not active/);
+    const created = await call(
+        "startassistantteam",
+        { ...project, independentOfTeamId: original },
+        opts,
+    );
+    expect(created.teamId).toBe(foreground.taskId);
+    expect(created.workspace).not.toContain(original);
+    expect((await AssistantMessage.findById(question._id)).status).toBe(
+        "pending",
+    );
+    expect((await Task.findById(original)).status).toBe("waiting");
+});
+
+it("returns the completed verification receipt on an identical assignment without creating another child", async () => {
+    await startTeam();
+    await recruit("researcher");
+    await recruit("reviewer");
+    const args = {
+        messages: [
+            {
+                assistantId: "researcher",
+                message: "Verify the timestamp in frame 12.",
+            },
+        ],
+        checkpoint,
+        wait: false,
+    };
+    const first = await call("messageassistants", args, {
+        operationId: "first-verification",
+    });
+    expect(first.receipts).toHaveLength(1);
+    const envelope = await AssistantMessage.findOne({ purpose: "assignment" });
+    await runMember(envelope);
+    await finishMember(envelope, "completed");
+    await resumeSource();
+    const repeated = await call("messageassistants", args, {
+        operationId: "repeat-verification",
+    });
+    expect(repeated).toMatchObject({
+        code: "assignment_already_completed",
+        taskId: String(envelope.taskId),
+        summary: "completed: checked actual files",
+    });
+    expect(
+        await AssistantMessage.countDocuments({ purpose: "assignment" }),
+    ).toBe(1);
+    const mixed = await call(
+        "messageassistants",
+        {
+            ...args,
+            messages: [
+                ...args.messages,
+                { assistantId: "reviewer", message: "Check the caption." },
+            ],
+        },
+        { operationId: "mixed-verification" },
+    );
+    expect(mixed.receipts).toHaveLength(2);
+    expect(mixed.receipts[0]).toEqual(repeated);
+    expect(mixed.messageIds).toEqual([mixed.receipts[1].messageId]);
+    expect(mixed.receipts[1].assistantId).toBe("reviewer");
+    const retried = await call(
+        "messageassistants",
+        {
+            ...args,
+            messages: [
+                ...args.messages,
+                { assistantId: "reviewer", message: "Check the caption." },
+            ],
+        },
+        { operationId: "mixed-verification" },
+    );
+    expect(retried.messageIds).toEqual(mixed.messageIds);
+    expect(
+        await AssistantMessage.countDocuments({ purpose: "assignment" }),
+    ).toBe(2);
 });

@@ -59,12 +59,23 @@ export const TourContext = createContext({
     back: noop,
     goTo: noop,
     endTour: noop,
+    completeTour: noop,
     isTourCompleted: () => false,
 });
 
-export function TourProvider({ children, completed = {}, onCompleteTour }) {
+export function TourProvider({
+    children,
+    completed = {},
+    onCompleteTour,
+    storageScope,
+}) {
     const [tour, setTour] = useState(null); // { id, steps } | null
     const [index, setIndex] = useState(0);
+    const [localCompleted, setLocalCompleted] = useState({});
+    const storageId = useCallback(
+        (id) => (storageScope ? `${storageScope}:${id}` : id),
+        [storageScope],
+    );
 
     // Mirror state in refs so the navigation callbacks read fresh values
     // without nesting setState updaters (which React StrictMode double-invokes,
@@ -83,16 +94,23 @@ export function TourProvider({ children, completed = {}, onCompleteTour }) {
     }, []);
 
     const isTourCompleted = useCallback(
-        (id) => Boolean(completed?.[id]) || readCompletedFromStorage(id),
-        [completed],
+        (id) =>
+            Boolean(completed?.[id]) ||
+            Boolean(localCompleted[storageId(id)]) ||
+            readCompletedFromStorage(storageId(id)),
+        [completed, localCompleted, storageId],
     );
 
     const complete = useCallback(
         (id) => {
-            writeCompletedToStorage(id);
+            writeCompletedToStorage(storageId(id));
+            setLocalCompleted((previous) => ({
+                ...previous,
+                [storageId(id)]: true,
+            }));
             onCompleteTour?.(id);
         },
-        [onCompleteTour],
+        [onCompleteTour, storageId],
     );
 
     const startTour = useCallback(
@@ -157,9 +175,20 @@ export function TourProvider({ children, completed = {}, onCompleteTour }) {
             back,
             goTo,
             endTour,
+            completeTour: complete,
             isTourCompleted,
         };
-    }, [tour, index, startTour, next, back, goTo, endTour, isTourCompleted]);
+    }, [
+        tour,
+        index,
+        startTour,
+        next,
+        back,
+        goTo,
+        endTour,
+        complete,
+        isTourCompleted,
+    ]);
 
     return (
         <TourContext.Provider value={value}>{children}</TourContext.Provider>

@@ -1,3 +1,4 @@
+import { getConnectorConfiguration } from "../../../utils/connector-configuration.mjs";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import User from "../../../models/user.mjs";
@@ -95,8 +96,11 @@ export async function GET(request) {
         });
     }
 
-    const clientId = process.env.SLACK_CLIENT_ID;
-    const clientSecret = process.env.SLACK_CLIENT_SECRET;
+    const providerConfig = await getConnectorConfiguration("slack");
+    const clientId = providerConfig.enabled
+        ? providerConfig.values.clientId
+        : null;
+    const clientSecret = providerConfig.values.clientSecret;
 
     if (!clientId || !clientSecret) {
         return new NextResponse(errorHtml("Slack OAuth is not configured"), {
@@ -170,40 +174,17 @@ export async function GET(request) {
         user.mcpServers = mcpServers;
         await user.save();
 
-        // Build runtime config for mid-turn MCP re-initialization (no refreshToken)
-        const runtimeConfig = {
-            type: serverConfig.type,
-            url: serverConfig.url,
-            headers: serverConfig.headers,
-            expiresAt: serverConfig.expiresAt,
-        };
-
         const closePopupHtml = `
 <!DOCTYPE html>
 <html>
 <head><title>Slack Connected</title></head>
 <body>
 <script>
-var message = { type: 'slack-oauth-complete', success: true, mcpServerConfig: ${JSON.stringify(runtimeConfig)} };
-var sent = false;
-if (typeof BroadcastChannel !== 'undefined') {
-  try {
-    var channel = new BroadcastChannel('mcp-oauth');
-    channel.postMessage(message);
-    channel.close();
-    sent = true;
-  } catch (err) {}
-}
-if (!sent && window.opener) {
-  window.opener.postMessage(message, window.location.origin);
-  window.close();
-} else {
-  if (sent) {
-    window.close();
-  } else {
-    window.location.href = '/';
-  }
-}
+const message = { type: 'slack-oauth-complete', success: true };
+if (typeof BroadcastChannel !== 'undefined') { const channel = new BroadcastChannel('mcp-oauth'); channel.postMessage(message); channel.close(); }
+if (window.opener) window.opener.postMessage(message, window.location.origin);
+window.close();
+window.location.href = '/connectors';
 </script>
 <p>Connection complete. You can close this window.</p>
 </body>

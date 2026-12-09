@@ -301,3 +301,168 @@ describe("HomeAppletWidget", () => {
         expect(attempts).toEqual([false, true, false]);
     });
 });
+
+describe("Home widget regeneration", () => {
+    const applet = { appletId: "owned-app", name: "Daily desk", canEdit: true };
+    let failSave;
+    let finishGeneration;
+    const calls = (method) =>
+        global.fetch.mock.calls.filter(
+            ([, options]) => options?.method === method,
+        );
+    beforeEach(() => {
+        failSave = false;
+        finishGeneration = null;
+        global.fetch = jest.fn(async (_url, options) => {
+            if (options?.method === "POST")
+                return {
+                    ok: true,
+                    json: () =>
+                        new Promise((resolve) => {
+                            finishGeneration = resolve;
+                        }),
+                };
+            if (options?.method === "PUT")
+                return {
+                    ok: !failSave,
+                    status: failSave ? 503 : 200,
+                    json: async () =>
+                        failSave ? { error: "Save unavailable" } : {},
+                };
+            return {
+                ok: true,
+                json: async () => ({
+                    applet: { runtimeHtml: "<p>Current saved widget</p>" },
+                }),
+            };
+        });
+    });
+    const openPreview = async () => {
+        await screen.findByTestId("mock-output-sandbox");
+        fireEvent.click(
+            screen.getByRole("button", { name: "Regenerate widget" }),
+        );
+        await waitFor(() => expect(finishGeneration).toBeInstanceOf(Function));
+    };
+    test("previews once, keeps the old widget while generating, and saves only on request", async () => {
+        render(
+            <React.StrictMode>
+                <HomeAppletWidget applet={applet} />
+            </React.StrictMode>,
+        );
+        await openPreview();
+        expect(calls("POST")).toHaveLength(1);
+        expect(calls("PUT")).toHaveLength(0);
+        expect(screen.getByTestId("home-applet-widget")).toHaveTextContent(
+            "Current saved widget",
+        );
+        finishGeneration({ status: "ready", html: "<p>New design</p>" });
+        const dialog = await screen.findByRole("dialog");
+        await waitFor(() => expect(dialog).toHaveTextContent("New design"));
+        expect(calls("PUT")).toHaveLength(0);
+        fireEvent.click(
+            within(dialog).getByRole("button", { name: "Save widget" }),
+        );
+        await waitFor(() =>
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+        );
+        expect(calls("PUT")).toHaveLength(1);
+        expect(JSON.parse(calls("PUT")[0][1].body)).toEqual({
+            widgetHtml: "<p>New design</p>",
+        });
+        expect(screen.getByTestId("home-applet-widget")).toHaveTextContent(
+            "New design",
+        );
+    });
+    test("discarding a completed preview does not change the saved widget", async () => {
+        render(<HomeAppletWidget applet={applet} />);
+        await openPreview();
+        finishGeneration({ status: "ready", html: "<p>Discard me</p>" });
+        await waitFor(() =>
+            expect(screen.getByRole("dialog")).toHaveTextContent("Discard me"),
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Keep current widget" }),
+        );
+        expect(calls("PUT")).toHaveLength(0);
+        expect(screen.getByTestId("home-applet-widget")).toHaveTextContent(
+            "Current saved widget",
+        );
+    });
+    test("failed save keeps the candidate for retry and the current widget on Home", async () => {
+        render(<HomeAppletWidget applet={applet} />);
+        await openPreview();
+        finishGeneration({ status: "ready", html: "<p>Retry me</p>" });
+        await waitFor(() =>
+            expect(screen.getByRole("dialog")).toHaveTextContent("Retry me"),
+        );
+        failSave = true;
+        fireEvent.click(screen.getByRole("button", { name: "Save widget" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "Save unavailable",
+        );
+        expect(screen.getByTestId("home-applet-widget")).toHaveTextContent(
+            "Current saved widget",
+        );
+        failSave = false;
+        fireEvent.click(screen.getByRole("button", { name: "Save widget" }));
+        await waitFor(() =>
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+        );
+        expect(calls("POST")).toHaveLength(1);
+        expect(calls("PUT")).toHaveLength(2);
+    });
+    test("failed generation leaves the current widget unchanged", async () => {
+        render(<HomeAppletWidget applet={applet} />);
+        await openPreview();
+        finishGeneration({ status: "failed", code: "WIDGET_QUALITY_FAILED" });
+        await screen.findByRole("alert");
+        expect(
+            screen.getByRole("button", { name: "Save widget" }),
+        ).toBeDisabled();
+        expect(screen.getByTestId("home-applet-widget")).toHaveTextContent(
+            "Current saved widget",
+        );
+        expect(calls("PUT")).toHaveLength(0);
+    });
+    test.each([{ canEdit: false }, { isOwner: false, shareRole: "viewer" }])(
+        "hides editing controls from viewers %j",
+        async (permissions) => {
+            render(
+                <HomeAppletWidget
+                    applet={{ ...applet, ...permissions, canEdit: false }}
+                />,
+            );
+            await screen.findByTestId("mock-output-sandbox");
+            expect(
+                screen.queryByRole("button", { name: "Regenerate widget" }),
+            ).not.toBeInTheDocument();
+            expect(
+                screen.queryByRole("button", { name: "Discuss with agent" }),
+            ).not.toBeInTheDocument();
+        },
+    );
+    test("allows an explicitly shared editor to regenerate", async () => {
+        render(
+            <HomeAppletWidget
+                applet={{ ...applet, canEdit: false, shareRole: "editor" }}
+            />,
+        );
+        await openPreview();
+        expect(calls("POST")).toHaveLength(1);
+        finishGeneration({ status: "ready", html: "<p>Editor design</p>" });
+        await waitFor(() =>
+            expect(screen.getByRole("dialog")).toHaveTextContent(
+                "Editor design",
+            ),
+        );
+    });
+});
+
+jest.mock("@/src/hooks/useOpenAppletDiscussion", () => ({
+    __esModule: true,
+    default: () => ({
+        openDiscussion: jest.fn().mockResolvedValue(true),
+        isOpening: false,
+    }),
+}));

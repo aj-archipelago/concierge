@@ -66,6 +66,71 @@ describe("resolveAuthorizedMediaRouting", () => {
         });
     });
 
+    it("allows authenticated users to read style-guide-check files without a Workspace doc", async () => {
+        const result = await resolveAuthorizedMediaRouting({
+            user,
+            action: "read",
+            routingInput: {
+                workspaceId: "style-guide-check",
+                fileScope: "workspace-shared-legacy",
+            },
+        });
+
+        expect(Workspace.findOne).not.toHaveBeenCalled();
+        expect(result.routingParams).toEqual({
+            contextId: "style-guide-check",
+            workspaceId: "style-guide-check",
+            fileScope: "workspace-shared-legacy",
+        });
+    });
+
+    it("authorizes the shared read target from the style checker file plan", async () => {
+        const {
+            buildFileAccessPlan,
+        } = require("../../../../src/utils/fileAccessPlanUtils.js");
+        const [target] = buildFileAccessPlan({
+            workspaceId: "style-guide-check",
+            workspaceWritable: false,
+            userContextId: user.contextId,
+        });
+        expect(target.kind).toBe("app-shared");
+        const { routingParams } = await resolveAuthorizedMediaRouting({
+            user,
+            action: target.write ? "upload" : "read",
+            routingInput: {
+                workspaceId: target.workspaceId,
+                fileScope: "workspace-shared-legacy",
+            },
+        });
+        expect(routingParams.contextId).toBe("style-guide-check");
+    });
+
+    it("restricts style-guide-check write actions to admins", async () => {
+        await expect(
+            resolveAuthorizedMediaRouting({
+                user,
+                action: "write",
+                routingInput: {
+                    workspaceId: "style-guide-check",
+                    fileScope: "workspace-shared-legacy",
+                },
+            }),
+        ).rejects.toMatchObject({
+            status: 403,
+            message: "Not authorized to access files in this context",
+        });
+
+        const adminResult = await resolveAuthorizedMediaRouting({
+            user: { ...user, role: "admin" },
+            action: "write",
+            routingInput: {
+                workspaceId: "style-guide-check",
+                fileScope: "workspace-shared-legacy",
+            },
+        });
+        expect(adminResult.routingParams.contextId).toBe("style-guide-check");
+    });
+
     it("rejects attempts to route through another user's context", async () => {
         await expect(
             resolveAuthorizedMediaRouting({
